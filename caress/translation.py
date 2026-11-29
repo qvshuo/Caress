@@ -105,19 +105,22 @@ class Translator:
         async with self.validation_lock:
             if not force and self.available is not None:
                 return self.available
-            self.available = False
-            self.validation_sample = ""
-            self.validation_error = "请配置翻译模型和 API Key"
             if not self.settings.enabled:
+                self.available = False
+                self.validation_sample = ""
+                self.validation_error = "请配置翻译模型和 API Key"
                 return False
             try:
-                self.validation_sample = await self.text(
+                sample = await self.text(
                     "A calm morning in the garden.", retries=0
                 )
             except (ValueError, httpx.HTTPError) as exc:
+                self.available = False
+                self.validation_sample = ""
                 self.validation_error = str(exc)
             else:
                 self.available = True
+                self.validation_sample = sample
                 self.validation_error = ""
             return self.available
 

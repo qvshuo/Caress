@@ -1875,3 +1875,71 @@ async def test_source_gallery_failure_preserves_backdrops_during_rebuild(
     client.replace_backdrops.assert_not_awaited()
     client.upload.assert_awaited_once()
     assert client.upload.await_args.args[1] == "Primary"
+
+
+@pytest.mark.asyncio
+async def test_batch_exposes_cancelling_state_during_active_write(
+    fake_batch, monkeypatch
+):
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def write(*args, **kwargs):
+        started.set()
+        await finish.wait()
+        return [], True, False
+
+    monkeypatch.setattr(FakeProcessor, "write", write)
+    fake_batch.batches.start(["1"], "force", None)
+    await started.wait()
+    assert fake_batch.batches.snapshot()["cancelling"] is False
+    cancelling = asyncio.create_task(fake_batch.batches.cancel())
+    await asyncio.sleep(0)
+    mid = fake_batch.batches.snapshot()
+    assert mid["status"] == "running" and mid["cancelling"] is True
+    finish.set()
+    await asyncio.wait_for(cancelling, 2)
+    final = fake_batch.batches.snapshot()
+    assert final["status"] == "cancelled" and final["cancelling"] is False
+    assert final["items"][0]["status"] == "success"
+    assert final["items"][0]["writing"] is False
+
+
+@pytest.mark.asyncio
+async def test_crop_apply_rejects_session_invalidated_while_waiting_for_item_lock(
+    crop_service,
+):
+    service, client, _ = crop_service
+    client.upload = AsyncMock()
+    crop = await service.crop_source("1")
+    session = service.crop_session("1", crop["token"])
+    lock = service.item_lock(session.server, "1")
+    await lock.acquire()
+    task = asyncio.create_task(service.crop_apply("1", crop["token"], crop["box"]))
+    await asyncio.sleep(0)
+    service.crop_close("1", crop["token"])
+    lock.release()
+    with pytest.raises(ValueError, match="裁剪已过期"):
+        await task
+    client.upload.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_translator_verify_does_not_expose_false_during_inflight_check():
+    translator = Translator(TranslationSettings(model="model", api_key="secret"))
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def text(*args, **kwargs):
+        entered.set()
+        await finish.wait()
+        return "花园里平静的清晨。"
+
+    translator.text = text
+    try:
+        task = asyncio.create_task(translator.verify())
+        await entered.wait()
+        assert translator.available is None and translator.enabled is True
+        finish.set()
+        assert await task is True
+        assert translator.available is True and translator.validation_error == ""
+    finally:
+        await translator.close()

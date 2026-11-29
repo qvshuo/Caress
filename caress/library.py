@@ -4,7 +4,7 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import urlsplit
 
 from .identifiers import parse_filename
-from .models import MediaFile
+from .models import MediaFile, ScrapeStatus, WorkStatus
 
 
 def file_paths(item):
@@ -68,16 +68,20 @@ def project(item, runtime, server):
         record = runtime.record(server, str(item["Id"]), identity, code)
     except ValueError as exc:
         error = str(exc)
-    status = "unsupported" if error else "pending"
+    status = WorkStatus.UNSUPPORTED.value if error else WorkStatus.PENDING.value
     if record:
         status = (
-            ("rescrape_failed" if record["succeeded_at"] else "failed")
-            if record["status"] == "failed"
-            else "cancelled"
-            if record["status"] == "cancelled"
-            else "success"
+            (
+                WorkStatus.RESCRAPE_FAILED.value
+                if record["succeeded_at"]
+                else WorkStatus.FAILED.value
+            )
+            if record["status"] == ScrapeStatus.FAILED
+            else WorkStatus.CANCELLED.value
+            if record["status"] == ScrapeStatus.CANCELLED
+            else WorkStatus.SUCCESS.value
             if record["succeeded_at"]
-            else "pending"
+            else WorkStatus.PENDING.value
         )
 
     return {
@@ -109,7 +113,12 @@ def project(item, runtime, server):
         ],
         "media": [m.model_dump(mode="json") for m in media],
         "status": status,
-        "error": error or (record["error"] if record and record["status"] != "success" else None),
+        "error": error
+        or (
+            record["error"]
+            if record and record["status"] != ScrapeStatus.SUCCESS
+            else None
+        ),
         "last_result": record["status"] if record else None,
         "source": record["source"] if record else None,
         "succeeded_at": record["succeeded_at"] if record else None,
@@ -123,8 +132,14 @@ def project(item, runtime, server):
 def filter_works(rows, query="", status=""):
     needle = query.casefold().strip()
     accepted = {
-        "pending": ("pending", "cancelled"),
-        "failed": ("failed", "rescrape_failed"),
+        WorkStatus.PENDING.value: (
+            WorkStatus.PENDING.value,
+            WorkStatus.CANCELLED.value,
+        ),
+        WorkStatus.FAILED.value: (
+            WorkStatus.FAILED.value,
+            WorkStatus.RESCRAPE_FAILED.value,
+        ),
     }.get(status, (status,))
     filtered = [
         row
@@ -137,12 +152,12 @@ def filter_works(rows, query="", status=""):
         and (not status or row["status"] in accepted)
     ]
     priority = {
-        "unsupported": 0,
-        "failed": 1,
-        "rescrape_failed": 1,
-        "success": 2,
-        "pending": 3,
-        "cancelled": 3,
+        WorkStatus.UNSUPPORTED.value: 0,
+        WorkStatus.FAILED.value: 1,
+        WorkStatus.RESCRAPE_FAILED.value: 1,
+        WorkStatus.SUCCESS.value: 2,
+        WorkStatus.PENDING.value: 3,
+        WorkStatus.CANCELLED.value: 3,
     }
     return sorted(
         filtered,

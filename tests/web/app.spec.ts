@@ -1485,3 +1485,79 @@ test("version column only shows filename attributes regardless of media source c
   const version = page.getByRole("row", { name: "查看 ABC-7", exact: true }).getByRole("cell").nth(4);
   expect(await version.evaluate(cell => cell.scrollWidth <= cell.clientWidth)).toBe(true);
 });
+
+test("cancelling batch from server disables actions across reload", async ({ page }) => {
+  await page.route("**/api/batch", (route) =>
+    route.fulfill({
+      json: {
+        id: "batch",
+        status: "running",
+        cancelling: true,
+        current: ["1"],
+        items: [
+          {
+            id: "1",
+            code: "ABC-123",
+            status: "running",
+            writing: true,
+            action: "scrape",
+            source: null,
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto("/");
+  const progress = page.getByRole("region", { name: "当前批次" });
+  await expect(progress.getByRole("button", { name: "正在停止…" })).toBeDisabled();
+  await expect(progress).toContainText("当前写入完成后停止");
+  await page.getByRole("checkbox", { name: "选择 ABC-123", exact: true }).check();
+  await expect(page.getByRole("button", { name: "开始处理", exact: true })).toBeDisabled();
+});
+
+test("settings independent lanes do not cancel auto-connect when testing translation", async ({ page }) => {
+  let releaseLibraries!: () => void;
+  const librariesGate = new Promise<void>((resolve) => {
+    releaseLibraries = resolve;
+  });
+  let librariesAborted = false;
+  page.on("requestfailed", (req) => {
+    if (req.url().includes("/api/settings/libraries")) librariesAborted = true;
+  });
+  await page.route("**/api/settings/libraries", async (route) => {
+    await librariesGate;
+    await route.fulfill({ json: [{ id: "lib", name: "电影" }] }).catch(() => {});
+  });
+  await page.route("**/api/settings/test/translation", (route) =>
+    route.fulfill({ json: { valid: true, sample: "译文", error: "" } }),
+  );
+  await page.goto("/#settings");
+  await page.getByRole("button", { name: "测试", exact: true }).click();
+  await expect(page.getByRole("status")).toHaveText("测试通过");
+  releaseLibraries();
+  await expect(page.getByRole("checkbox", { name: "电影", exact: true })).toBeVisible();
+  expect(librariesAborted).toBe(false);
+});
+
+test("detail background refresh failure preserves loaded work while showing reload alert", async ({ page }) => {
+  let fails = false;
+  await page.route("**/api/works/1", (route) =>
+    fails
+      ? route.fulfill({ status: 502, json: { detail: "后台刷新失败" } })
+      : route.fulfill({ json: work }),
+  );
+  await page.route("**/api/batch", (route) =>
+    route.fulfill({
+      json: fails
+        ? { id: "b1", status: "finished", current: [], items: [{ id: "1", status: "success", action: "scrape", source: null }] }
+        : null,
+    }),
+  );
+  await page.goto("/#library/work/1");
+  await expect(page.getByRole("heading", { name: work.title, exact: true })).toBeVisible();
+  fails = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByRole("alert")).toContainText("后台刷新失败");
+  await expect(page.getByRole("button", { name: "重新加载", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: work.title, exact: true })).toBeVisible();
+});

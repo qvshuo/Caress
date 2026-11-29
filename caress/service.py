@@ -224,6 +224,7 @@ class Service:
     async def crop_apply(self, ident, token, box):
         session = self.crop_session(ident, token)
         async with self.item_lock(session.server, ident):
+            session = self.crop_session(ident, token)
             async with self.emby() as client:
                 item = await self.scoped_item(client, ident)
                 _, identity, _ = identify(item)

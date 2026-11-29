@@ -3,6 +3,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useReducer,
   useRef,
   useState,
 } from "react";
@@ -29,6 +30,85 @@ import type { LibraryPreferences } from "@/lib/types";
 import { version } from "../package.json";
 const Settings = lazy(() => import("@/pages/settings"));
 const Work = lazy(() => import("@/pages/work"));
+
+type Route =
+  | { kind: "library" }
+  | { kind: "work"; id: string }
+  | { kind: "settings" };
+
+function parseRoute(hash: string): Route {
+  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+  if (raw.startsWith("settings")) return { kind: "settings" };
+  if (raw.startsWith("library/work/")) {
+    const id = raw.split("/")[2];
+    if (id) return { kind: "work", id };
+  }
+  return { kind: "library" };
+}
+
+type BootState =
+  | { kind: "loading" }
+  | { kind: "failed"; error: string }
+  | { kind: "ready"; settings: Preferences };
+
+interface BatchCoordinatorState {
+  batch: Batch | null;
+  phase: "idle" | "submitting" | "stopping";
+  pollFailures: number;
+  offline: boolean;
+}
+
+type BatchCoordinatorEvent =
+  | { type: "SYNCED"; batch: Batch | null }
+  | { type: "POLL_FAILED" }
+  | { type: "SUBMIT_START" }
+  | { type: "SUBMIT_DONE"; batch?: Batch }
+  | { type: "STOP_START" }
+  | { type: "STOP_DONE"; batch?: Batch };
+
+function batchReducer(
+  state: BatchCoordinatorState,
+  event: BatchCoordinatorEvent,
+): BatchCoordinatorState {
+  switch (event.type) {
+    case "SYNCED":
+      return {
+        ...state,
+        batch: event.batch,
+        pollFailures: 0,
+        offline: false,
+      };
+    case "POLL_FAILED": {
+      const pollFailures = state.pollFailures + 1;
+      return {
+        ...state,
+        pollFailures,
+        offline: pollFailures >= 3 || state.offline,
+      };
+    }
+    case "SUBMIT_START":
+      return { ...state, phase: "submitting" };
+    case "SUBMIT_DONE":
+      return {
+        ...state,
+        phase: "idle",
+        batch: event.batch !== undefined ? event.batch : state.batch,
+        pollFailures: event.batch !== undefined ? 0 : state.pollFailures,
+        offline: event.batch !== undefined ? false : state.offline,
+      };
+    case "STOP_START":
+      return { ...state, phase: "stopping" };
+    case "STOP_DONE":
+      return {
+        ...state,
+        phase: "idle",
+        batch: event.batch !== undefined ? event.batch : state.batch,
+        pollFailures: event.batch !== undefined ? 0 : state.pollFailures,
+        offline: event.batch !== undefined ? false : state.offline,
+      };
+  }
+}
+
 export function App() {
   const [list, setList] = useListState<LibraryPreferences>("works", () => ({
     query: "",
@@ -37,12 +117,14 @@ export function App() {
     pageSize: 100,
   }));
   const [order, setOrder] = useState<WorkNeighbor[]>([]);
-  const [route, setRoute] = useState(location.hash.slice(1) || "library");
-  const [settings, setSettings] = useState<Preferences | null>(null);
-  const [batch, setBatch] = useState<Batch | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [stopping, setStopping] = useState(false);
-  const [progressOffline, setProgressOffline] = useState(false);
+  const [route, setRoute] = useState<Route>(() => parseRoute(location.hash));
+  const [boot, setBoot] = useState<BootState>({ kind: "loading" });
+  const [batchState, dispatchBatch] = useReducer(batchReducer, {
+    batch: null,
+    phase: "idle",
+    pollFailures: 0,
+    offline: false,
+  });
   const stoppingRef = useRef(false);
   const batchRef = useRef<Batch | null>(null);
   const batchGeneration = useRef(0);
@@ -69,10 +151,9 @@ export function App() {
       if (generation !== batchGeneration.current) return false;
       const previous = batchRef.current;
       batchRef.current = value;
-      setBatch(value);
-      const detail = location.hash.startsWith("#library/work/")
-        ? location.hash.split("/")[2]
-        : undefined;
+      dispatchBatch({ type: "SYNCED", batch: value });
+      const activeRoute = parseRoute(location.hash);
+      const detail = activeRoute.kind === "work" ? activeRoute.id : undefined;
       const result = (b: Batch | null) =>
         b?.items.filter((item) => item.id === detail).at(-1)?.status;
       const changed =
@@ -100,28 +181,38 @@ export function App() {
   }, [run, syncBatch]);
   const navigate = useCallback((next: string) => {
     location.hash = next;
-    setRoute(next);
+    setRoute(parseRoute(next));
   }, []);
   useEffect(() => {
-    const hash = () => setRoute(location.hash.slice(1) || "library");
+    const hash = () => setRoute(parseRoute(location.hash));
     window.addEventListener("hashchange", hash);
-    run(async () => {
-      const value = await api<Preferences>("settings");
-      setSettings(value);
-      await syncBatch();
-      if (!value.configured) navigate("settings");
-    });
+    void api<Preferences>("settings")
+      .then(async (value) => {
+        setBoot({ kind: "ready", settings: value });
+        try {
+          await syncBatch();
+        } catch (e: unknown) {
+          setNotice(e instanceof Error ? e.message : "操作失败");
+        }
+        if (!value.configured) navigate("settings");
+      })
+      .catch((e: unknown) => {
+        setBoot({
+          kind: "failed",
+          error: e instanceof Error ? e.message : "操作失败",
+        });
+      });
     return () => window.removeEventListener("hashchange", hash);
-  }, [run, navigate, syncBatch]);
+  }, [navigate, syncBatch]);
+  const batch = batchState.batch;
   const busy = batch?.status === "running";
+  const stopping =
+    batchState.phase === "stopping" || Boolean(busy && batch?.cancelling);
+  const startDisabled = batchState.phase !== "idle" || stopping;
   useEffect(() => {
-    if (!busy) {
-      setProgressOffline(false);
-      return;
-    }
+    if (!busy) return;
     let active = true,
-      pending = false,
-      failures = 0;
+      pending = false;
     const timer = setInterval(() => {
       if (
         pending || document.hidden ||
@@ -131,15 +222,9 @@ export function App() {
       const request = syncBatch();
       const generation = batchGeneration.current;
       void request
-        .then(() => {
-          if (active && generation === batchGeneration.current) {
-            failures = 0;
-            setProgressOffline(false);
-          }
-        })
         .catch(() => {
-          if (active && generation === batchGeneration.current && ++failures >= 3)
-            setProgressOffline(true);
+          if (active && generation === batchGeneration.current)
+            dispatchBatch({ type: "POLL_FAILED" });
         })
         .finally(() => {
           pending = false;
@@ -151,8 +236,8 @@ export function App() {
     };
   }, [busy, syncBatch]);
   const start = async (ids: string[], action: Action, source?: Source) => {
-    if (submitting) return false;
-    setSubmitting(true);
+    if (startDisabled) return false;
+    dispatchBatch({ type: "SUBMIT_START" });
     try {
       if (action === "force") {
         const accepted = await new Promise<boolean>((resolve) => {
@@ -160,7 +245,10 @@ export function App() {
           confirmationRef.current = value;
           setConfirmation(value);
         });
-        if (!accepted) return false;
+        if (!accepted) {
+          dispatchBatch({ type: "SUBMIT_DONE" });
+          return false;
+        }
       }
       batchGeneration.current++;
       const result = await api<Batch>("batch", "POST", {
@@ -171,11 +259,12 @@ export function App() {
       });
       batchGeneration.current++;
       batchRef.current = result;
-      setBatch(result);
+      dispatchBatch({ type: "SUBMIT_DONE", batch: result });
       if (result.status !== "running") refresh();
       return true;
-    } finally {
-      setSubmitting(false);
+    } catch (error) {
+      dispatchBatch({ type: "SUBMIT_DONE" });
+      throw error;
     }
   };
   const progress =
@@ -184,31 +273,32 @@ export function App() {
         batch={batch}
         order={order}
         stopping={stopping}
-        offline={progressOffline}
+        offline={Boolean(busy && batchState.offline)}
         cancel={() =>
           run(async () => {
             if (stoppingRef.current) return;
             stoppingRef.current = true;
-            setStopping(true);
+            dispatchBatch({ type: "STOP_START" });
             try {
               batchGeneration.current++;
               const result = await api<Batch>("batch/cancel", "POST");
               batchGeneration.current++;
               batchRef.current = result;
-              setBatch(result);
+              dispatchBatch({ type: "STOP_DONE", batch: result });
               refresh();
+            } catch (error) {
+              dispatchBatch({ type: "STOP_DONE" });
+              throw error;
             } finally {
               stoppingRef.current = false;
-              setStopping(false);
             }
           })
         }
       />
     ) : null;
-  const tab = route.startsWith("settings") ? "settings" : "library";
-  const ident = route.startsWith("library/work/")
-    ? route.split("/")[2]
-    : undefined;
+  const tab = route.kind === "settings" ? "settings" : "library";
+  const ident = route.kind === "work" ? route.id : undefined;
+  const settings = boot.kind === "ready" ? boot.settings : null;
   return (
     <main className="mx-auto max-w-6xl px-4 py-6 sm:px-8">
       <header className="mb-6 flex min-h-9 items-center justify-between gap-4">
@@ -239,86 +329,93 @@ export function App() {
           </Button>
         </nav>
       </header>
-      {notice && (
-        <Alert
-          role="alert"
-          className="mb-4 flex items-start justify-between gap-3"
-        >
-          <span>{notice}</span>
-          {settings && (
-            <Button size="sm" variant="ghost" onClick={() => setNotice("")}>
-              关闭
-            </Button>
-          )}
-        </Alert>
-      )}
-      {!settings ? (
-        notice ? (
+      {boot.kind === "failed" ? (
+        <>
+          <Alert role="alert" className="mb-4 flex items-start justify-between gap-3">
+            <span>{boot.error}</span>
+          </Alert>
           <Empty>
             <Button variant="outline" onClick={() => location.reload()}>
               重试
             </Button>
           </Empty>
-        ) : (
-          <Empty>正在加载…</Empty>
-        )
+        </>
       ) : (
-        <Suspense fallback={<Empty>正在加载…</Empty>}>
-          {tab === "settings" ? (
-            <Settings
-              initial={settings}
-              saved={(value) => {
-                setSettings(value);
-                refresh();
-              }}
-              busy={!!busy}
-            />
-          ) : ident ? (
-            <Work
-              key={ident}
-              id={ident}
-              order={order}
-              open={(neighbor) => {
-                setList((s) => ({
-                  ...s,
-                  page: Math.floor(neighbor.position / s.pageSize) + 1,
-                }));
-                navigate(`library/work/${neighbor.id}`);
-              }}
-              revision={revision}
-              submitting={submitting}
-              progress={progress}
-              writing={batch?.current.includes(ident) ?? false}
-              start={start}
-              run={run}
-              refresh={refresh}
-              back={() => navigate("library")}
-              emby={settings.emby.url}
-            />
-          ) : (
-            <Library
-              state={list}
-              setOrder={setOrder}
-              setState={setList}
-              revision={revision}
-              configured={settings.configured}
-              batch={batch}
-              start={start}
-              run={run}
-              open={(id) => navigate(`library/work/${id}`)}
-              refresh={() => run(async () => {
-                let refreshed = false;
-                try {
-                  refreshed = await syncBatch();
-                } finally {
-                  if (!refreshed) refresh();
-                }
-              })}
-              progress={progress}
-              submitting={submitting}
-            />
+        <>
+          {notice && (
+            <Alert
+              role="alert"
+              className="mb-4 flex items-start justify-between gap-3"
+            >
+              <span>{notice}</span>
+              {settings && (
+                <Button size="sm" variant="ghost" onClick={() => setNotice("")}>
+                  关闭
+                </Button>
+              )}
+            </Alert>
           )}
-        </Suspense>
+          {!settings ? (
+            <Empty>正在加载…</Empty>
+          ) : (
+            <Suspense fallback={<Empty>正在加载…</Empty>}>
+              {tab === "settings" ? (
+                <Settings
+                  initial={settings}
+                  saved={(value) => {
+                    setBoot({ kind: "ready", settings: value });
+                    refresh();
+                  }}
+                  busy={!!busy}
+                />
+              ) : ident ? (
+                <Work
+                  key={ident}
+                  id={ident}
+                  order={order}
+                  open={(neighbor) => {
+                    setList((s) => ({
+                      ...s,
+                      page: Math.floor(neighbor.position / s.pageSize) + 1,
+                    }));
+                    navigate(`library/work/${neighbor.id}`);
+                  }}
+                  revision={revision}
+                  submitting={startDisabled}
+                  progress={progress}
+                  writing={batch?.current.includes(ident) ?? false}
+                  start={start}
+                  run={run}
+                  refresh={refresh}
+                  back={() => navigate("library")}
+                  emby={settings.emby.url}
+                />
+              ) : (
+                <Library
+                  state={list}
+                  setOrder={setOrder}
+                  setState={setList}
+                  revision={revision}
+                  configured={settings.configured}
+                  batch={batch}
+                  start={start}
+                  run={run}
+                  open={(id) => navigate(`library/work/${id}`)}
+                  refresh={() => run(async () => {
+                    let refreshed = false;
+                    try {
+                      refreshed = await syncBatch();
+                    } finally {
+                      if (!refreshed) refresh();
+                    }
+                  })}
+                  progress={progress}
+                  submitting={startDisabled}
+                />
+              )}
+            </Suspense>
+          )}
+        </>
       )}
       <footer className="mt-12 border-t pt-4 text-xs text-muted-foreground">
         Caress {version}

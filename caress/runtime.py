@@ -3,6 +3,11 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .models import BatchItemStatus, BatchStatus, ScrapeStatus
+
+WRITING_SENTINEL = "正在写入，取消后可能部分完成"
+BACKDROP_RETRY_SENTINEL = "背景图处理未完成"
+
 
 def now():
     return datetime.now(UTC).isoformat()
@@ -31,16 +36,24 @@ class Runtime:
                     "UPDATE scrapes SET status='failed',error=CASE WHEN error IS NOT NULL THEN '服务重启，部分内容可能已写入' ELSE '服务重启，任务未开始写入' END WHERE status='running'"
                 )
                 batch = self.batch()
-                if batch and batch["status"] == "running":
+                if batch and batch["status"] == BatchStatus.RUNNING:
                     for item in batch["items"]:
-                        if item["status"] in ("pending", "running"):
+                        if item["status"] in (
+                            BatchItemStatus.PENDING,
+                            BatchItemStatus.RUNNING,
+                        ):
                             item.update(
-                                status="cancelled",
+                                status=BatchItemStatus.CANCELLED.value,
+                                writing=False,
                                 error="服务重启，部分内容可能已写入"
                                 if item.get("writing")
                                 else "服务重启，任务未开始写入",
                             )
-                    batch.update(status="interrupted", current=[])
+                    batch.update(
+                        status=BatchStatus.INTERRUPTED.value,
+                        cancelling=False,
+                        current=[],
+                    )
                     self.connection.execute(
                         "UPDATE batch SET data=? WHERE id=1",
                         (json.dumps(batch, ensure_ascii=False),),
@@ -62,11 +75,49 @@ class Runtime:
             else None
         )
 
+    @staticmethod
+    def needs_retry(record) -> bool:
+        return bool(
+            record and (record["status"] == ScrapeStatus.FAILED or record["error"])
+        )
+
+    def mark_preparing(self, server, item, identity, code):
+        self.save_record(server, item, identity, code, ScrapeStatus.RUNNING.value)
+
+    def mark_writing(self, server, item, identity, code):
+        self.save_record(
+            server,
+            item,
+            identity,
+            code,
+            ScrapeStatus.RUNNING.value,
+            error=WRITING_SENTINEL,
+        )
+
+    def mark_succeeded(
+        self, server, item, identity, code, *, source, retry_backdrops=False
+    ):
+        self.save_record(
+            server,
+            item,
+            identity,
+            code,
+            ScrapeStatus.SUCCESS.value,
+            error=BACKDROP_RETRY_SENTINEL if retry_backdrops else None,
+            source=source,
+        )
+
     def save_record(
         self, server, item, identity, code, status, *, error=None, source=None
     ):
         old = self.record(server, item, identity, code)
-        success = now() if status == "success" else old["succeeded_at"] if old else None
+        success = (
+            now()
+            if status == ScrapeStatus.SUCCESS
+            else old["succeeded_at"]
+            if old
+            else None
+        )
         source = source or (old["source"] if old else None)
         with self.connection:
             self.connection.execute(
@@ -74,7 +125,7 @@ class Runtime:
                 ON CONFLICT(server,item) DO UPDATE SET identity=excluded.identity,code=excluded.code,
                 succeeded_at=excluded.succeeded_at,status=excluded.status,error=excluded.error,
                 source=excluded.source,updated_at=excluded.updated_at""",
-                (server, item, identity, code, success, status, error, source, now()),
+                (server, item, identity, code, success, str(status), error, source, now()),
             )
 
     def restore_record(self, server, item, previous):

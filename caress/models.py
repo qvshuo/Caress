@@ -44,6 +44,39 @@ class Status(StrEnum):
     UNSUPPORTED = "unsupported"
 
 
+class BatchStatus(StrEnum):
+    RUNNING = "running"
+    FINISHED = "finished"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"
+
+
+class BatchItemStatus(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    SUCCESS = "success"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    CANCELLED = "cancelled"
+
+
+class ScrapeStatus(StrEnum):
+    RUNNING = "running"
+    SUCCESS = "success"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class WorkStatus(StrEnum):
+    PENDING = "pending"
+    SUCCESS = "success"
+    FAILED = "failed"
+    RESCRAPE_FAILED = "rescrape_failed"
+    CANCELLED = "cancelled"
+    UNSUPPORTED = "unsupported"
+
+
 class Actor(BaseModel):
     name: str
 

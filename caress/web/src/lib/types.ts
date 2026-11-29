@@ -85,6 +85,7 @@ export interface BatchItem {
 export interface Batch {
   id: string;
   status: BatchStatus;
+  cancelling?: boolean;
   error?: string | null;
   items: BatchItem[];
   current: string[];

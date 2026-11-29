@@ -1,6 +1,6 @@
 services:
   caress:
-    image: caress:2.2.1
+    image: caress:2.2.2
     build: .
     restart: unless-stopped
     ports:

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useReducer,
   useRef,
   useState,
   type Dispatch,
@@ -36,6 +37,37 @@ import type {
 import { statusFilters, actions } from "@/lib/labels";
 import { RefreshButton } from "@/components/refresh-button";
 import { Status } from "@/components/status";
+
+type LibraryLoadState =
+  | { kind: "unconfigured" }
+  | { kind: "loading"; rows: Work[]; total: number }
+  | { kind: "error"; error: string }
+  | { kind: "ready"; rows: Work[]; total: number };
+
+type LibraryLoadEvent =
+  | { type: "UNCONFIGURED" }
+  | { type: "LOAD_START" }
+  | { type: "LOAD_SUCCEEDED"; rows: Work[]; total: number }
+  | { type: "LOAD_FAILED"; error: string };
+
+function libraryLoadReducer(
+  state: LibraryLoadState,
+  event: LibraryLoadEvent,
+): LibraryLoadState {
+  switch (event.type) {
+    case "UNCONFIGURED":
+      return { kind: "unconfigured" };
+    case "LOAD_START":
+      if (state.kind === "ready" || state.kind === "loading")
+        return { kind: "loading", rows: state.rows, total: state.total };
+      return { kind: "loading", rows: [], total: 0 };
+    case "LOAD_SUCCEEDED":
+      return { kind: "ready", rows: event.rows, total: event.total };
+    case "LOAD_FAILED":
+      return { kind: "error", error: event.error };
+  }
+}
+
 export function Library({
   state,
   setState,
@@ -64,30 +96,28 @@ export function Library({
   submitting: boolean;
 }) {
   const { query, filter, page, pageSize } = state;
-  const [rows, setRows] = useState<Work[]>([]),
-    [total, setTotal] = useState(0),
-    [selected, setSelected] = useState<Set<string>>(new Set()),
-    [loading, setLoading] = useState(true),
-    [error, setError] = useState(""),
+  const [load, dispatchLoad] = useReducer(
+    libraryLoadReducer,
+    configured ? { kind: "loading", rows: [], total: 0 } : { kind: "unconfigured" },
+  );
+  const [selected, setSelected] = useState<Set<string>>(new Set()),
     [action, setAction] = useState<Action>("scrape");
   const requestedRevision = useRef<number | null>(null);
   const selectionAnchor = useRef<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    setRows([]);
-    setError("");
     setSelected(new Set());
     selectionAnchor.current = null;
     if (!configured) {
       requestedRevision.current = null;
-      setTotal(0);
       setOrder([]);
-      setLoading(false);
+      dispatchLoad({ type: "UNCONFIGURED" });
       return () => controller.abort();
     }
-    setLoading(true);
+    if (!query) dispatchLoad({ type: "LOAD_START" });
     const timer = setTimeout(
       () => {
+        dispatchLoad({ type: "LOAD_START" });
         const refresh = requestedRevision.current !== revision;
         void api<{ items: Work[]; total: number; order: WorkNeighbor[] }>(
           `works?${new URLSearchParams({ q: query, status: filter, offset: String((page - 1) * pageSize), limit: String(pageSize), refresh: String(refresh) })}`,
@@ -98,17 +128,18 @@ export function Library({
           .then((result) => {
             if (controller.signal.aborted) return;
             requestedRevision.current = revision;
-            setRows(result.items);
             setOrder(result.order || []);
-            setTotal(result.total);
+            dispatchLoad({
+              type: "LOAD_SUCCEEDED",
+              rows: result.items,
+              total: result.total,
+            });
             const pages = Math.max(1, Math.ceil(result.total / pageSize));
             if (page > pages) setState((s) => ({ ...s, page: pages }));
           })
           .catch((e: Error) => {
-            if (!controller.signal.aborted) setError(e.message);
-          })
-          .finally(() => {
-            if (!controller.signal.aborted) setLoading(false);
+            if (!controller.signal.aborted)
+              dispatchLoad({ type: "LOAD_FAILED", error: e.message });
           });
       },
       query ? 200 : 0,
@@ -118,9 +149,13 @@ export function Library({
       controller.abort();
     };
   }, [configured, query, filter, page, pageSize, revision, setState, setOrder]);
-  if (!configured) {
+  if (!configured || load.kind === "unconfigured") {
     return <Empty>请先连接 Emby 并选择媒体库</Empty>;
   }
+  const rows = load.kind === "ready" || load.kind === "loading" ? load.rows : [];
+  const total = load.kind === "ready" || load.kind === "loading" ? load.total : 0;
+  const loading = load.kind === "loading";
+  const error = load.kind === "error" ? load.error : "";
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const results = new Map(
     batch?.status === "running" ? batch.items.map((item) => [item.id, item]) : [],
@@ -252,7 +287,7 @@ export function Library({
               重试
             </Button>
           </Alert>
-        ) : loading ? (
+        ) : loading && !rows.length ? (
           <Empty>正在加载…</Empty>
         ) : !rows.length ? (
           <Empty>{query.trim() || filter ? "没有符合条件的作品" : "媒体库中没有作品"}</Empty>

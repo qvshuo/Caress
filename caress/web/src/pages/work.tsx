@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useReducer, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -22,6 +22,35 @@ import {
   type WorkNeighbor,
 } from "@/lib/types";
 const CropEditor = lazy(() => import("@/components/crop-editor"));
+
+type WorkLoadState =
+  | { kind: "loading" }
+  | { kind: "error"; error: string }
+  | { kind: "ready"; work: WorkRecord; refreshError: string };
+
+type WorkLoadEvent =
+  | { type: "FETCH_START" }
+  | { type: "FETCH_SUCCEEDED"; work: WorkRecord }
+  | { type: "FETCH_FAILED"; error: string };
+
+function workLoadReducer(
+  state: WorkLoadState,
+  event: WorkLoadEvent,
+): WorkLoadState {
+  switch (event.type) {
+    case "FETCH_START":
+      if (state.kind === "ready")
+        return { ...state, refreshError: "" };
+      return { kind: "loading" };
+    case "FETCH_SUCCEEDED":
+      return { kind: "ready", work: event.work, refreshError: "" };
+    case "FETCH_FAILED":
+      if (state.kind === "ready")
+        return { ...state, refreshError: event.error };
+      return { kind: "error", error: event.error };
+  }
+}
+
 export default function Work({
   id,
   order,
@@ -49,24 +78,26 @@ export default function Work({
   back: () => void;
   emby: string;
 }) {
-  const [work, setWork] = useState<WorkRecord | null>(null),
-    [error, setError] = useState(""),
-    [action, setAction] = useState<Action>("scrape"),
+  const [load, dispatchLoad] = useReducer(workLoadReducer, { kind: "loading" });
+  const [action, setAction] = useState<Action>("scrape"),
     [source, setSource] = useState<Source | "">(""),
     [crop, setCrop] = useState(false),
     [viewer, setViewer] = useState<{ images: ViewerImage[]; index: number } | null>(null);
   useEffect(() => {
     const abort = new AbortController();
-    setError("");
+    dispatchLoad({ type: "FETCH_START" });
     void api<WorkRecord>(`works/${id}`, "GET", undefined, abort.signal)
       .then((value) => {
-        if (!abort.signal.aborted) setWork(value);
+        if (!abort.signal.aborted)
+          dispatchLoad({ type: "FETCH_SUCCEEDED", work: value });
       })
       .catch((e: Error) => {
-        if (!abort.signal.aborted) setError(e.message);
+        if (!abort.signal.aborted)
+          dispatchLoad({ type: "FETCH_FAILED", error: e.message });
       });
     return () => abort.abort();
   }, [id, revision]);
+  const work = load.kind === "ready" ? load.work : null;
   const position = order.findIndex((row) => row.id === id);
   const previous = position > 0 ? order[position - 1] : null,
     next = position >= 0 ? order[position + 1] || null : null;
@@ -120,17 +151,25 @@ export default function Work({
         </div>
         {progress}
       </div>
-      {error ? (
+      {load.kind === "error" ? (
         <Alert role="alert">
-          <p>{error}</p>
+          <p>{load.error}</p>
           <Button variant="outline" onClick={refresh}>
             重新加载
           </Button>
         </Alert>
-      ) : !work ? (
+      ) : load.kind === "loading" || !work ? (
         <Empty>正在加载…</Empty>
       ) : (
         <>
+          {load.refreshError && (
+            <Alert role="alert">
+              <p>{load.refreshError}</p>
+              <Button variant="outline" onClick={refresh}>
+                重新加载
+              </Button>
+            </Alert>
+          )}
           <div className="grid grid-cols-1 gap-6 sm:grid-cols-[200px_minmax(0,1fr)]">
             <div>
               {work.poster ? (
@@ -174,7 +213,9 @@ export default function Work({
               <p className="wrap-anywhere text-sm text-muted-foreground">
                 原始标题：{work.original_title || empty}
               </p>
-              {!writing && work.error && <Alert role="alert">{work.error}</Alert>}
+              {!writing && !load.refreshError && work.error && (
+                <Alert role="alert">{work.error}</Alert>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 {work.status !== "unsupported" && (
                   <Select

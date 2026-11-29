@@ -2,6 +2,18 @@ import { Button } from "@/components/ui/button";
 import { actions, sourceLabels } from "@/lib/labels";
 import type { Batch, BatchItem, WorkNeighbor } from "@/lib/types";
 
+function itemErrorText(item: BatchItem): string | null | undefined {
+  if (!item.error) return item.error;
+  if (item.status !== "cancelled") return item.error;
+  return item.error.replace(/^已取消[，；]\s*/, "");
+}
+
+function itemStatusPrefix(item: BatchItem, interrupted: boolean): string {
+  if (item.status === "skipped") return "跳过";
+  if (item.status === "cancelled") return interrupted ? "已中断" : "已取消";
+  return "失败";
+}
+
 export function BatchProgress({
   batch,
   order,
@@ -16,6 +28,7 @@ export function BatchProgress({
   offline: boolean;
 }) {
   const busy = batch.status === "running";
+  const isStopping = stopping || Boolean(busy && batch.cancelling);
   const done = batch.items.filter(
     (i) => !["pending", "running"].includes(i.status),
   ).length;
@@ -61,12 +74,12 @@ export function BatchProgress({
           {cancelled > 0 && ` · ${cancelled} ${interrupted ? "中断" : "取消"}`}
         </p>
         {busy && (
-          <Button size="sm" variant="outline" onClick={cancel} disabled={stopping}>
-            {stopping ? "正在停止…" : "取消"}
+          <Button size="sm" variant="outline" onClick={cancel} disabled={isStopping}>
+            {isStopping ? "正在停止…" : "取消"}
           </Button>
         )}
       </div>
-      {stopping && batch.items.some((item) => item.status === "running" && item.writing) && (
+      {isStopping && batch.items.some((item) => item.status === "running" && item.writing) && (
         <p className="text-muted-foreground">当前写入完成后停止</p>
       )}
       {busy && (
@@ -102,22 +115,14 @@ export function BatchProgress({
           )}
           <ul className="mt-2 max-h-[min(24rem,55dvh)] space-y-2 overflow-auto wrap-anywhere">
             {details.map((item, index) => {
-              const error =
-                item.status === "cancelled"
-                  ? item.error?.replace(/^已取消[，；]\s*/, "")
-                  : item.error;
+              const error = itemErrorText(item);
 
               return (
                 <li key={`${item.id}-${index}`}>
                   {label(item)}：
                   {error && (
                     <span>
-                      {item.status === "skipped"
-                        ? "跳过"
-                        : item.status === "cancelled"
-                          ? interrupted ? "已中断" : "已取消"
-                          : "失败"}{" "}
-                      · {error}
+                      {itemStatusPrefix(item, interrupted)} · {error}
                     </span>
                   )}
                   {item.note && <span>跳过 · {item.note}</span>}

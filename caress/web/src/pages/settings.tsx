@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { SecretInput } from "@/components/secret-input";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,118 @@ const categories: Record<string, string> = {
   fc2: "FC2",
   unknown: "未知",
 };
-type Result = { text: string; error: boolean };
+interface LibraryOption {
+  id: string;
+  name: string;
+}
+type EmbyConnectionState =
+  | { kind: "idle"; libraries: null }
+  | { kind: "connecting"; libraries: LibraryOption[] | null }
+  | { kind: "connected"; libraries: LibraryOption[]; message: string }
+  | { kind: "error"; libraries: LibraryOption[] | null; error: string };
+type AsyncFeedback =
+  | { kind: "idle" }
+  | { kind: "pending" }
+  | { kind: "success"; text: string }
+  | { kind: "error"; text: string };
+interface SettingsOpsState {
+  emby: EmbyConnectionState;
+  translation: AsyncFeedback;
+  save: AsyncFeedback;
+}
+type SettingsOpsEvent =
+  | { type: "EMBY_INVALIDATE" }
+  | { type: "EMBY_START" }
+  | { type: "EMBY_SUCCEEDED"; libraries: LibraryOption[]; message: string }
+  | { type: "EMBY_FAILED"; error: string }
+  | { type: "TRANSLATION_INVALIDATE" }
+  | { type: "TRANSLATION_START" }
+  | { type: "TRANSLATION_SUCCEEDED"; text: string }
+  | { type: "TRANSLATION_FAILED"; error: string }
+  | { type: "CLEAR_SAVE" }
+  | { type: "SAVE_START" }
+  | { type: "SAVE_SUCCEEDED"; text: string }
+  | { type: "SAVE_FAILED"; error: string };
+
+function settingsOpsReducer(
+  state: SettingsOpsState,
+  event: SettingsOpsEvent,
+): SettingsOpsState {
+  switch (event.type) {
+    case "EMBY_INVALIDATE":
+      return {
+        ...state,
+        emby: { kind: "idle", libraries: null },
+        save: state.save.kind === "pending" ? state.save : { kind: "idle" },
+      };
+    case "EMBY_START":
+      return {
+        ...state,
+        emby: {
+          kind: "connecting",
+          libraries: state.emby.libraries,
+        },
+      };
+    case "EMBY_SUCCEEDED":
+      return {
+        ...state,
+        emby: {
+          kind: "connected",
+          libraries: event.libraries,
+          message: event.message,
+        },
+      };
+    case "EMBY_FAILED":
+      return {
+        ...state,
+        emby: {
+          kind: "error",
+          libraries: state.emby.libraries,
+          error: event.error,
+        },
+      };
+    case "TRANSLATION_INVALIDATE":
+      return {
+        ...state,
+        translation: { kind: "idle" },
+        save: state.save.kind === "pending" ? state.save : { kind: "idle" },
+      };
+    case "TRANSLATION_START":
+      return { ...state, translation: { kind: "pending" } };
+    case "TRANSLATION_SUCCEEDED":
+      return {
+        ...state,
+        translation: { kind: "success", text: event.text },
+      };
+    case "TRANSLATION_FAILED":
+      return {
+        ...state,
+        translation: { kind: "error", text: event.error },
+      };
+    case "CLEAR_SAVE":
+      if (state.save.kind === "pending" || state.save.kind === "idle")
+        return state;
+      return { ...state, save: { kind: "idle" } };
+    case "SAVE_START":
+      return { ...state, save: { kind: "pending" } };
+    case "SAVE_SUCCEEDED":
+      return { ...state, save: { kind: "success", text: event.text } };
+    case "SAVE_FAILED":
+      return { ...state, save: { kind: "error", text: event.error } };
+  }
+}
+
+function feedbackMessage(text: string, error: boolean) {
+  return text ? (
+    <p
+      role={error ? "alert" : "status"}
+      className={`text-sm ${error ? "text-destructive" : "text-muted-foreground"}`}
+    >
+      {text}
+    </p>
+  ) : null;
+}
+
 export default function Settings({
   initial,
   saved,
@@ -36,81 +147,82 @@ export default function Settings({
       ]),
     ),
   );
-  const [libraries, setLibraries] = useState<
-      { id: string; name: string }[] | null
-    >(null),
-    [results, setResults] = useState<Record<string, Result>>({}),
-    [pending, setPending] = useState("");
-  const operation = useRef<AbortController | null>(null);
+  const [ops, dispatch] = useReducer(settingsOpsReducer, {
+    emby: { kind: "idle", libraries: null },
+    translation: { kind: "idle" },
+    save: { kind: "idle" },
+  });
+  const embyOp = useRef<AbortController | null>(null);
+  const translationOp = useRef<AbortController | null>(null);
+  const saveOp = useRef<AbortController | null>(null);
   useEffect(() => {
     if (initial.configured) void connect(initial);
-    return () => operation.current?.abort();
+    return () => {
+      embyOp.current?.abort();
+      translationOp.current?.abort();
+      saveOp.current?.abort();
+    };
   }, []);
   function invalidateConnection() {
-    if (pending === "emby") {
-      operation.current?.abort();
-      setPending("");
-    }
-    setLibraries(null);
-    setResults((old) => {
-      const next = { ...old };
-      delete next.emby;
-      return next;
-    });
-  }
-  function message(kind: string) {
-    const result = results[kind];
-    return result?.text ? (
-      <p
-        role={result.error ? "alert" : "status"}
-        className={`text-sm ${result.error ? "text-destructive" : "text-muted-foreground"}`}
-      >
-        {result.text}
-      </p>
-    ) : null;
-  }
-  async function execute(
-    kind: string,
-    fn: (signal: AbortSignal) => Promise<string>,
-  ) {
-    operation.current?.abort();
-    const controller = new AbortController();
-    operation.current = controller;
-    setPending(kind);
-    setResults((old) => {
-      const next = { ...old };
-      delete next[kind];
-      return next;
-    });
-    try {
-      const text = await fn(controller.signal);
-      if (controller.signal.aborted) return;
-      setResults((old) => ({ ...old, [kind]: { text, error: false } }));
-    } catch (e) {
-      if (controller.signal.aborted) return;
-      setResults((old) => ({
-        ...old,
-        [kind]: {
-          text: e instanceof Error ? e.message : "操作失败",
-          error: true,
-        },
-      }));
-    } finally {
-      if (operation.current === controller) setPending("");
-    }
+    embyOp.current?.abort();
+    dispatch({ type: "EMBY_INVALIDATE" });
   }
   function connect(settings: Preferences) {
-    return execute("emby", async (signal) => {
-      const rows = await api<{ id: string; name: string }[]>(
-        "settings/libraries",
-        "POST",
-        settings,
-        signal,
-      );
-      if (signal.aborted) return "";
-      setLibraries(rows);
-      return rows.length ? "" : "没有可用媒体库";
-    });
+    embyOp.current?.abort();
+    const controller = new AbortController();
+    embyOp.current = controller;
+    dispatch({ type: "EMBY_START" });
+    return api<LibraryOption[]>(
+      "settings/libraries",
+      "POST",
+      settings,
+      controller.signal,
+    )
+      .then((rows) => {
+        if (controller.signal.aborted) return;
+        dispatch({
+          type: "EMBY_SUCCEEDED",
+          libraries: rows,
+          message: rows.length ? "" : "没有可用媒体库",
+        });
+      })
+      .catch((e: unknown) => {
+        if (controller.signal.aborted) return;
+        dispatch({
+          type: "EMBY_FAILED",
+          error: e instanceof Error ? e.message : "操作失败",
+        });
+      });
+  }
+  function testTranslation() {
+    translationOp.current?.abort();
+    const controller = new AbortController();
+    translationOp.current = controller;
+    dispatch({ type: "TRANSLATION_START" });
+    void api<{ valid: boolean; sample: string; error: string }>(
+      "settings/test/translation",
+      "POST",
+      value,
+      controller.signal,
+    )
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        if (!result.valid) {
+          dispatch({
+            type: "TRANSLATION_FAILED",
+            error: result.error || "操作失败",
+          });
+          return;
+        }
+        dispatch({ type: "TRANSLATION_SUCCEEDED", text: "测试通过" });
+      })
+      .catch((e: unknown) => {
+        if (controller.signal.aborted) return;
+        dispatch({
+          type: "TRANSLATION_FAILED",
+          error: e instanceof Error ? e.message : "操作失败",
+        });
+      });
   }
   function currentSettings() {
     const next: Record<string, Source[]> = {};
@@ -128,37 +240,62 @@ export default function Settings({
     }
     return { ...value, routes: next };
   }
+  const saving = ops.save.kind === "pending";
+  const connectingEmby = ops.emby.kind === "connecting";
+  const testingTranslation = ops.translation.kind === "pending";
+  const libraries = ops.emby.libraries;
+  const embyMessage =
+    ops.emby.kind === "error"
+      ? feedbackMessage(ops.emby.error, true)
+      : ops.emby.kind === "connected"
+        ? feedbackMessage(ops.emby.message, false)
+        : null;
+  const translationMessage =
+    ops.translation.kind === "success" || ops.translation.kind === "error"
+      ? feedbackMessage(ops.translation.text, ops.translation.kind === "error")
+      : null;
+  const saveMessage =
+    ops.save.kind === "success" || ops.save.kind === "error"
+      ? feedbackMessage(ops.save.text, ops.save.kind === "error")
+      : null;
   return (
     <form
       className="space-y-8"
       onSubmit={(e) => {
         e.preventDefault();
-        void execute("save", async (signal) => {
-          const next = await api<Preferences>(
-            "settings",
-            "PUT",
-            currentSettings(),
-            signal,
-          );
-          if (signal.aborted) return "";
-          setValue(next);
-          setRoutes(
-            Object.fromEntries(
-              Object.entries(next.routes).map(([key, route]) => [
-                key,
-                route.join(","),
-              ]),
-            ),
-          );
-          saved(next);
-          return "已保存";
-        });
+        saveOp.current?.abort();
+        const controller = new AbortController();
+        saveOp.current = controller;
+        dispatch({ type: "SAVE_START" });
+        void Promise.resolve()
+          .then(() => currentSettings())
+          .then((payload) =>
+            api<Preferences>("settings", "PUT", payload, controller.signal),
+          )
+          .then((next) => {
+            if (controller.signal.aborted) return;
+            setValue(next);
+            setRoutes(
+              Object.fromEntries(
+                Object.entries(next.routes).map(([key, route]) => [
+                  key,
+                  route.join(","),
+                ]),
+              ),
+            );
+            saved(next);
+            dispatch({ type: "SAVE_SUCCEEDED", text: "已保存" });
+          })
+          .catch((error: unknown) => {
+            if (controller.signal.aborted) return;
+            dispatch({
+              type: "SAVE_FAILED",
+              error: error instanceof Error ? error.message : "操作失败",
+            });
+          });
       }}
     >
-      <fieldset
-        className="space-y-4"
-        disabled={(!!pending && pending !== "emby") || busy}
-      >
+      <fieldset className="space-y-4" disabled={saving || busy}>
         <legend className="mb-3 text-base font-medium">Emby</legend>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="服务器地址">
@@ -190,16 +327,14 @@ export default function Settings({
         <Button
           type="button"
           variant="outline"
-          disabled={!!pending}
-          aria-busy={pending === "emby"}
+          disabled={connectingEmby || saving || busy}
+          aria-busy={connectingEmby}
           onClick={() => void connect(value)}
         >
-          {pending === "emby" && (
-            <LoaderCircle className="size-4 animate-spin" />
-          )}
+          {connectingEmby && <LoaderCircle className="size-4 animate-spin" />}
           连接
         </Button>
-        {message("emby")}
+        {embyMessage}
         <div className="space-y-3">
           {!!libraries?.length && <p className="text-sm">媒体库</p>}
           {libraries ? (
@@ -211,7 +346,8 @@ export default function Settings({
                 >
                   <Checkbox
                     checked={value.emby.library_ids.includes(lib.id)}
-                    onCheckedChange={(checked) =>
+                    onCheckedChange={(checked) => {
+                      dispatch({ type: "CLEAR_SAVE" });
                       setValue((v) => ({
                         ...v,
                         emby: {
@@ -220,8 +356,8 @@ export default function Settings({
                             ? [...v.emby.library_ids, lib.id]
                             : v.emby.library_ids.filter((id) => id !== lib.id),
                         },
-                      }))
-                    }
+                      }));
+                    }}
                   />
                   {lib.name}
                 </label>
@@ -230,42 +366,48 @@ export default function Settings({
           ) : null}
         </div>
       </fieldset>
-      <fieldset className="space-y-4 border-t" disabled={!!pending}>
+      <fieldset className="space-y-4 border-t" disabled={saving}>
         <legend className="pr-3 text-base font-medium">翻译</legend>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="API 地址" wide>
             <Input
               type="url"
               value={value.translation.endpoint}
-              onChange={(e) =>
+              onChange={(e) => {
+                translationOp.current?.abort();
+                dispatch({ type: "TRANSLATION_INVALIDATE" });
                 setValue((v) => ({
                   ...v,
                   translation: { ...v.translation, endpoint: e.target.value },
-                }))
-              }
+                }));
+              }}
             />
           </Field>
           <Field label="模型">
             <Input
               value={value.translation.model}
-              onChange={(e) =>
+              onChange={(e) => {
+                translationOp.current?.abort();
+                dispatch({ type: "TRANSLATION_INVALIDATE" });
                 setValue((v) => ({
                   ...v,
                   translation: { ...v.translation, model: e.target.value },
-                }))
-              }
+                }));
+              }}
             />
           </Field>
           <Field label="API Key">
             <SecretInput
               configured={value.translation.has_api_key}
               value={value.translation.api_key}
-              onChange={(api_key) =>
+              onChange={(api_key) => {
+                translationOp.current?.abort();
+                dispatch({ type: "TRANSLATION_INVALIDATE" });
                 setValue((v) => ({
                   ...v,
                   translation: { ...v.translation, api_key },
-                }))
-              }
+                }));
+              }}
             />
           </Field>
         </div>
@@ -273,27 +415,19 @@ export default function Settings({
           <Button
             type="button"
             variant="outline"
-            onClick={() =>
-              void execute("translation", async (signal) => {
-                const result = await api<{
-                  valid: boolean;
-                  sample: string;
-                  error: string;
-                }>("settings/test/translation", "POST", value, signal);
-                if (!result.valid) throw new Error(result.error);
-                return "测试通过";
-              })
-            }
+            disabled={testingTranslation || saving}
+            aria-busy={testingTranslation}
+            onClick={testTranslation}
           >
-            {pending === "translation" && (
+            {testingTranslation && (
               <LoaderCircle className="size-4 animate-spin" />
             )}
             测试
           </Button>
         </div>
-        {message("translation")}
+        {translationMessage}
       </fieldset>
-      <fieldset className="space-y-4 border-t" disabled={!!pending}>
+      <fieldset className="space-y-4 border-t" disabled={saving}>
         <legend className="pr-3 text-base font-medium">来源优先级</legend>
         {Object.entries(categories).map(([key, label]) => (
           <Field key={key} label={label}>
@@ -302,19 +436,18 @@ export default function Settings({
               className="font-mono text-sm"
               spellCheck={false}
               autoComplete="off"
-              onChange={(e) =>
-                setRoutes((old) => ({ ...old, [key]: e.target.value }))
-              }
+              onChange={(e) => {
+                dispatch({ type: "CLEAR_SAVE" });
+                setRoutes((old) => ({ ...old, [key]: e.target.value }));
+              }}
             />
           </Field>
         ))}
       </fieldset>
       <StickyActions>
-        {message("save")}
-        <Button type="submit" disabled={!!pending}>
-          {pending === "save" && (
-            <LoaderCircle className="size-4 animate-spin" />
-          )}
+        {saveMessage}
+        <Button type="submit" disabled={saving} aria-busy={saving}>
+          {saving && <LoaderCircle className="size-4 animate-spin" />}
           保存
         </Button>
       </StickyActions>

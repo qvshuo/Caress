@@ -165,7 +165,7 @@ def create_app(settings: Settings | None = None):
 
     @app.get("/api/batch")
     async def batch():
-        return service.runtime.batch()
+        return service.batches.snapshot()
 
     @app.post("/api/batch")
     async def start(body: BatchRequest):
@@ -183,7 +183,7 @@ def create_app(settings: Settings | None = None):
     @app.post("/api/batch/cancel")
     async def cancel():
         await service.batches.cancel()
-        return service.runtime.batch()
+        return service.batches.snapshot()
 
     @app.get("/api/images/{ident}/{kind}/{index}")
     async def image(
