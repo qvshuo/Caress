@@ -25,8 +25,9 @@ def file_paths(item):
     return list(dict.fromkeys(paths))
 
 
-def identify(item):
-    paths = file_paths(item)
+def identify(item, *, paths=None):
+    if paths is None:
+        paths = file_paths(item)
     if not paths:
         raise ValueError("Emby 未返回视频或 STRM 文件路径")
     codes, media = set(), []
@@ -55,19 +56,22 @@ def image_url(item, kind="Primary", index=0):
     return f"/api/images/{item['Id']}/{kind}/{index}?tag={tag}"
 
 
-def project(item, runtime, server):
+def project(item, runtime, server, *, records=None):
     code = None
     error = None
     record = None
-    media = [
-        MediaFile(path=Path(p), filename=PureWindowsPath(p).name)
-        for p in file_paths(item)
-    ]
+    paths = file_paths(item)
+    ident = str(item["Id"])
     try:
-        code, identity, media = identify(item)
-        record = runtime.record(server, str(item["Id"]), identity, code)
+        code, identity, media = identify(item, paths=paths)
+        record = (
+            runtime.record(server, ident, identity, code)
+            if records is None
+            else records.get((ident, identity, code))
+        )
     except ValueError as exc:
         error = str(exc)
+        media = [MediaFile(path=Path(p), filename=PureWindowsPath(p).name) for p in paths]
     status = WorkStatus.UNSUPPORTED.value if error else WorkStatus.PENDING.value
     if record:
         status = (
@@ -85,7 +89,7 @@ def project(item, runtime, server):
         )
 
     return {
-        "id": str(item["Id"]),
+        "id": ident,
         "code": code,
         "title": item.get("Name", ""),
         "original_title": item.get("OriginalTitle", ""),
@@ -123,14 +127,18 @@ def project(item, runtime, server):
         "source": record["source"] if record else None,
         "succeeded_at": record["succeeded_at"] if record else None,
         "emby_url": "/web/index.html#!/item?id="
-        + str(item["Id"])
+        + ident
         + "&serverId="
         + server,
     }
 
 
-def filter_works(rows, query="", status=""):
+def filter_works(rows, query="", status="", *, presorted=False):
+    if not presorted:
+        rows = sort_works(rows)
     needle = query.casefold().strip()
+    if not needle and not status:
+        return rows
     accepted = {
         WorkStatus.PENDING.value: (
             WorkStatus.PENDING.value,
@@ -141,7 +149,7 @@ def filter_works(rows, query="", status=""):
             WorkStatus.RESCRAPE_FAILED.value,
         ),
     }.get(status, (status,))
-    filtered = [
+    return [
         row
         for row in rows
         if (
@@ -151,6 +159,9 @@ def filter_works(rows, query="", status=""):
         )
         and (not status or row["status"] in accepted)
     ]
+
+
+def sort_works(rows):
     priority = {
         WorkStatus.UNSUPPORTED.value: 0,
         WorkStatus.FAILED.value: 1,
@@ -160,7 +171,7 @@ def filter_works(rows, query="", status=""):
         WorkStatus.CANCELLED.value: 3,
     }
     return sorted(
-        filtered,
+        rows,
         key=lambda row: (
             priority[row["status"]],
             (row["code"] or row["title"]).casefold(),

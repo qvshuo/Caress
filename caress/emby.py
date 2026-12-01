@@ -1,6 +1,5 @@
 import asyncio
 import base64
-import hashlib
 import io
 import json
 import logging
@@ -13,7 +12,7 @@ import httpx
 from PIL import Image
 
 from .identifiers import parse_filename
-from .images import validate_image
+from .images import MAX_IMAGE_BYTES, digest_pixels, validate_image
 
 FIELDS = "Path,DateCreated,MediaSources,Overview,People,Studios,Genres,Tags,ProviderIds,OriginalTitle"
 
@@ -47,16 +46,12 @@ def image_pixels_match(expected_bytes, actual_bytes):
 
 
 def pixel_digest(data):
-    if len(data) > 32 * 1024 * 1024:
+    if len(data) > MAX_IMAGE_BYTES:
         raise ValueError("artwork exceeds 32 MiB")
     with Image.open(io.BytesIO(data)) as image:
         if image.width * image.height > 40_000_000:
             raise ValueError("image exceeds 40 megapixels")
-        digest = hashlib.sha256(str(image.size).encode())
-        for y in range(0, image.height, 128):
-            with image.crop((0, y, image.width, min(y + 128, image.height))) as strip:
-                digest.update(strip.convert("RGBA").tobytes())
-        return digest.digest()
+        return digest_pixels(image)
 
 
 def field_value(key, value):
@@ -272,8 +267,13 @@ class EmbyClient:
     async def libraries(self):
         return await self.request("GET", "Library/VirtualFolders")
 
-    async def items(self):
+    async def items(self, *, full=True):
         seen = set()
+        fields = (
+            {"Fields": FIELDS}
+            if full
+            else {"EnableImages": "false", "EnableUserData": "false"}
+        )
         for library in self.settings.library_ids:
             start = 0
             while True:
@@ -284,7 +284,7 @@ class EmbyClient:
                         "ParentId": library,
                         "Recursive": "true",
                         "IncludeItemTypes": "Movie",
-                        "Fields": FIELDS,
+                        **fields,
                         "StartIndex": start,
                         "Limit": 200,
                         "SortBy": "SortName",
@@ -356,6 +356,8 @@ class EmbyClient:
         item = await self.request(
             "GET", f"Users/{self.user}/Items/{quote(str(ident), safe='')}"
         )
+        if str(item.get("Id")) != str(ident):
+            raise ValueError("Emby 返回的作品 ID 不匹配")
         if self.server and item.get("ServerId") != self.server:
             raise ValueError("Emby 服务器已变化，请重新连接")
         return item
@@ -369,7 +371,7 @@ class EmbyClient:
     async def image_info(self, ident):
         return await self.request("GET", f"Items/{ident}/Images")
 
-    async def image(self, ident, kind, index=0, *, tag=None):
+    async def image(self, ident, kind, index=0, *, tag=None, digest=False):
         params = {"Format": "original", "EnableImageEnhancers": "false"}
         if tag:
             params["Tag"] = tag
@@ -384,9 +386,9 @@ class EmbyClient:
             data = bytearray()
             async for chunk in response.aiter_bytes():
                 data.extend(chunk)
-                if len(data) > 32 * 1024 * 1024:
+                if len(data) > MAX_IMAGE_BYTES:
                     raise ValueError("Emby 图片超过 32 MiB")
-        return await asyncio.to_thread(validate_image, bytes(data))
+        return await asyncio.to_thread(validate_image, bytes(data), digest=digest)
 
     async def _write_image(self, method, path, **kwargs):
         try:
@@ -399,7 +401,7 @@ class EmbyClient:
             raise ImageWriteError(sync_error(exc)) from exc
 
     async def upload(self, ident, kind, data, index=None):
-        info = await asyncio.to_thread(validate_image, data)
+        info = await asyncio.to_thread(validate_image, data, digest=True)
         mime = info.mime
         path = f"Items/{ident}/Images/{kind}" + (
             f"/{index}" if index is not None else ""
@@ -427,15 +429,13 @@ class EmbyClient:
                 for row in saved
             ):
                 raise ValueError("Emby 图片保存验证失败")
-            if not await asyncio.to_thread(
-                image_pixels_match, data, (await self.image(ident, kind, index)).content
-            ):
+            actual = await self.image(ident, kind, index, digest=True)
+            if actual.digest != info.digest:
                 raise ValueError("Emby 保存的图片与上传内容不一致")
         except (ValueError, OSError, httpx.HTTPError) as exc:
             raise ImageWriteError(sync_error(exc)) from exc
 
-    async def write_metadata(self, ident, metadata, media, *, replace):
-        original = await self.item(ident)
+    async def write_metadata(self, ident, metadata, media, original, *, replace):
         changes = metadata_update(original, metadata, media, replace=replace)
         changed = not fields_match(original, changes)
         if changed:
@@ -446,16 +446,13 @@ class EmbyClient:
         return current, changed
 
     async def backdrop_signatures(self, ident):
-        signatures, decoded = set(), {}
+        signatures = set()
         for row in await self.image_info(ident):
             if row["ImageType"] == "Backdrop":
-                data = (
-                    await self.image(ident, "Backdrop", row.get("ImageIndex", 0))
-                ).content
-                raw = hashlib.sha256(data).digest()
-                if raw not in decoded:
-                    decoded[raw] = await asyncio.to_thread(pixel_digest, data)
-                signatures.add(decoded[raw])
+                image = await self.image(
+                    ident, "Backdrop", row.get("ImageIndex", 0), digest=True
+                )
+                signatures.add(image.digest)
         return signatures
 
     async def append_backdrop(self, ident, data, signatures, digest=None):
@@ -475,12 +472,9 @@ class EmbyClient:
         ]
         if unique:
             current = {
-                await asyncio.to_thread(
-                    pixel_digest,
-                    (
-                        await self.image(ident, "Backdrop", row.get("ImageIndex", 0))
-                    ).content,
-                )
+                (await self.image(
+                    ident, "Backdrop", row.get("ImageIndex", 0), digest=True
+                )).digest
                 for row in previous
             }
             if len(previous) == len(unique) and current == set(unique):

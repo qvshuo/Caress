@@ -19,10 +19,12 @@ from .service import Service
 from .settings import Settings
 from .translation import Translator
 
+BATCH_ITEM_LIMIT = 5000
+
 
 class BatchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    ids: list[str] = Field(min_length=1, max_length=5000)
+    ids: list[str] = Field(min_length=1, max_length=BATCH_ITEM_LIMIT)
     action: Literal["scrape", "force"] = "scrape"
     source: SourceId | None = None
     confirmed: bool = False
@@ -42,6 +44,7 @@ def safe_settings(settings):
     data["configured"] = bool(
         settings.emby.url and settings.emby.api_key and settings.emby.library_ids
     )
+    data["batch_limit"] = BATCH_ITEM_LIMIT
     return data
 
 
@@ -49,20 +52,32 @@ def updated_settings(current, body):
     data = current.model_dump(mode="json")
     body = dict(body)
     body.pop("configured", None)
-    for key in ("emby", "translation"):
-        if key in body:
+    body.pop("batch_limit", None)
+    inherited = {}
+    try:
+        for key in ("emby", "translation"):
+            if key not in body:
+                continue
             value = {**body[key]}
             value.pop("has_api_key", None)
             if value.get("api_key") is None:
-                value["api_key"] = getattr(current, key).api_key
+                saved = getattr(current, key)
+                value["api_key"] = saved.api_key
+                if saved.api_key:
+                    inherited[key] = saved
             body[key] = value
-    data.update(body)
-    try:
-        return Settings.model_validate({**data, "database": current.database})
-    except ValidationError, ValueError:
+        data.update(body)
+        settings = Settings.model_validate({**data, "database": current.database})
+    except ValidationError, ValueError, TypeError:
         raise ValueError(
             "设置无效，请检查服务器地址和来源配置"
         ) from None
+    for key, saved in inherited.items():
+        address = "url" if key == "emby" else "endpoint"
+        previous = getattr(saved, address).rstrip("/")
+        if getattr(getattr(settings, key), address).rstrip("/") != previous:
+            raise ValueError("服务地址已变更，请填写新的 API Key 或显式清空")
+    return settings
 
 
 def create_app(settings: Settings | None = None):
@@ -152,7 +167,7 @@ def create_app(settings: Settings | None = None):
         refresh: bool = True,
     ):
         rows = await service.works(refresh=refresh)
-        rows = filter_works(rows, q, status)
+        rows = filter_works(rows, q, status, presorted=True)
         return {
             "items": rows[offset : offset + limit],
             "total": len(rows),

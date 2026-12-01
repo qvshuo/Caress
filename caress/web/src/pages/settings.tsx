@@ -118,6 +118,10 @@ function settingsOpsReducer(
   }
 }
 
+function sameAddress(first: string, second: string) {
+  return first.replace(/\/+$/, "") === second.replace(/\/+$/, "");
+}
+
 function feedbackMessage(text: string, error: boolean) {
   return text ? (
     <p
@@ -152,6 +156,7 @@ export default function Settings({
     translation: { kind: "idle" },
     save: { kind: "idle" },
   });
+  const [routeError, setRouteError] = useState<{ category: string; text: string } | null>(null);
   const embyOp = useRef<AbortController | null>(null);
   const translationOp = useRef<AbortController | null>(null);
   const saveOp = useRef<AbortController | null>(null);
@@ -167,6 +172,21 @@ export default function Settings({
     embyOp.current?.abort();
     dispatch({ type: "EMBY_INVALIDATE" });
   }
+  function credentials(settings: Preferences) {
+    return {
+      ...settings,
+      emby: {
+        ...settings.emby,
+        api_key: settings.emby.api_key ?? (sameAddress(settings.emby.url, initial.emby.url) ? undefined : ""),
+      },
+      translation: {
+        ...settings.translation,
+        api_key: settings.translation.api_key ?? (
+          sameAddress(settings.translation.endpoint, initial.translation.endpoint) ? undefined : ""
+        ),
+      },
+    };
+  }
   function connect(settings: Preferences) {
     embyOp.current?.abort();
     const controller = new AbortController();
@@ -175,7 +195,7 @@ export default function Settings({
     return api<LibraryOption[]>(
       "settings/libraries",
       "POST",
-      settings,
+      credentials(settings),
       controller.signal,
     )
       .then((rows) => {
@@ -202,7 +222,7 @@ export default function Settings({
     void api<{ valid: boolean; sample: string; error: string }>(
       "settings/test/translation",
       "POST",
-      value,
+      credentials(value),
       controller.signal,
     )
       .then((result) => {
@@ -233,12 +253,12 @@ export default function Settings({
         list.some((s) => !sources.includes(s as Source)) ||
         new Set(list).size !== list.length
       )
-        throw new Error(`${categories[category]}来源无效`);
+        return { error: { category, text: `${categories[category]}来源无效` } };
       if (category === "censored" && list.includes("avsox"))
-        throw new Error("AVSOX 不支持有码作品");
+        return { error: { category, text: "AVSOX 不支持有码作品" } };
       next[category] = list as Source[];
     }
-    return { ...value, routes: next };
+    return { payload: { ...credentials(value), routes: next } };
   }
   const saving = ops.save.kind === "pending";
   const connectingEmby = ops.emby.kind === "connecting";
@@ -255,23 +275,26 @@ export default function Settings({
       ? feedbackMessage(ops.translation.text, ops.translation.kind === "error")
       : null;
   const saveMessage =
-    ops.save.kind === "success" || ops.save.kind === "error"
+    !routeError && (ops.save.kind === "success" || ops.save.kind === "error")
       ? feedbackMessage(ops.save.text, ops.save.kind === "error")
       : null;
   return (
     <form
-      className="space-y-8"
+      className="max-w-3xl space-y-8"
       onSubmit={(e) => {
         e.preventDefault();
+        const result = currentSettings();
+        if (result.error) {
+          setRouteError(result.error);
+          e.currentTarget.querySelector<HTMLInputElement>(`#source-${result.error.category}`)?.focus();
+          return;
+        }
+        setRouteError(null);
         saveOp.current?.abort();
         const controller = new AbortController();
         saveOp.current = controller;
         dispatch({ type: "SAVE_START" });
-        void Promise.resolve()
-          .then(() => currentSettings())
-          .then((payload) =>
-            api<Preferences>("settings", "PUT", payload, controller.signal),
-          )
+        void api<Preferences>("settings", "PUT", result.payload, controller.signal)
           .then((next) => {
             if (controller.signal.aborted) return;
             setValue(next);
@@ -296,7 +319,12 @@ export default function Settings({
       }}
     >
       <fieldset className="space-y-4" disabled={saving || busy}>
-        <legend className="mb-3 text-base font-medium">Emby</legend>
+        <legend className="mb-3 text-lg font-semibold">Emby</legend>
+        {busy ? (
+          <p role="status" className="text-sm text-muted-foreground">批次处理结束后可更改 Emby 连接和媒体库。</p>
+        ) : !value.configured && (
+          <p className="text-sm text-muted-foreground">连接 Emby 后选择要处理的媒体库，再保存设置。</p>
+        )}
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="服务器地址">
             <Input
@@ -315,7 +343,7 @@ export default function Settings({
           </Field>
           <Field label="API Key">
             <SecretInput
-              configured={value.emby.has_api_key}
+              configured={value.emby.has_api_key && sameAddress(value.emby.url, initial.emby.url)}
               value={value.emby.api_key}
               onChange={(api_key) => {
                 invalidateConnection();
@@ -367,7 +395,7 @@ export default function Settings({
         </div>
       </fieldset>
       <fieldset className="space-y-4 border-t" disabled={saving}>
-        <legend className="pr-3 text-base font-medium">翻译</legend>
+        <legend className="pr-3 text-lg font-semibold">翻译</legend>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="API 地址" wide>
             <Input
@@ -398,7 +426,7 @@ export default function Settings({
           </Field>
           <Field label="API Key">
             <SecretInput
-              configured={value.translation.has_api_key}
+              configured={value.translation.has_api_key && sameAddress(value.translation.endpoint, initial.translation.endpoint)}
               value={value.translation.api_key}
               onChange={(api_key) => {
                 translationOp.current?.abort();
@@ -428,20 +456,30 @@ export default function Settings({
         {translationMessage}
       </fieldset>
       <fieldset className="space-y-4 border-t" disabled={saving}>
-        <legend className="pr-3 text-base font-medium">来源优先级</legend>
+        <legend className="pr-3 text-lg font-semibold">来源优先级</legend>
+        <p className="text-sm text-muted-foreground">按查询顺序填写来源，使用逗号分隔。</p>
         {Object.entries(categories).map(([key, label]) => (
-          <Field key={key} label={label}>
-            <Input
-              value={routes[key] ?? ""}
-              className="font-mono text-sm"
-              spellCheck={false}
-              autoComplete="off"
-              onChange={(e) => {
-                dispatch({ type: "CLEAR_SAVE" });
-                setRoutes((old) => ({ ...old, [key]: e.target.value }));
-              }}
-            />
-          </Field>
+          <div key={key} className="space-y-1">
+            <Field label={label}>
+              <Input
+                id={`source-${key}`}
+                aria-invalid={routeError?.category === key || undefined}
+                aria-describedby={routeError?.category === key ? "source-error" : undefined}
+                value={routes[key] ?? ""}
+                className="font-mono text-sm"
+                spellCheck={false}
+                autoComplete="off"
+                onChange={(e) => {
+                  dispatch({ type: "CLEAR_SAVE" });
+                  if (routeError?.category === key) setRouteError(null);
+                  setRoutes((old) => ({ ...old, [key]: e.target.value }));
+                }}
+              />
+            </Field>
+            {routeError?.category === key && (
+              <p id="source-error" role="alert" className="text-sm text-destructive">{routeError.text}</p>
+            )}
+          </div>
         ))}
       </fieldset>
       <StickyActions>

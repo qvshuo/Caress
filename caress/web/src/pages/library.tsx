@@ -1,13 +1,14 @@
 import {
   useEffect,
+  useLayoutEffect,
+  type RefObject,
   useReducer,
   useRef,
   useState,
   type Dispatch,
   type SetStateAction,
-  type ReactNode,
 } from "react";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonLink } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
 import { Empty } from "@/components/ui/empty";
 import {
@@ -74,12 +75,13 @@ export function Library({
   setOrder,
   revision,
   configured,
+  batchLimit,
   batch,
   start,
   run,
   open,
+  returnTo,
   refresh,
-  progress,
   submitting,
 }: {
   state: LibraryPreferences;
@@ -87,12 +89,13 @@ export function Library({
   setOrder: (order: WorkNeighbor[]) => void;
   revision: number;
   configured: boolean;
+  batchLimit: number;
   batch: Batch | null;
   start: (ids: string[], action: Action, source?: Source) => Promise<boolean>;
   run: (fn: () => Promise<unknown>) => void;
   open: (id: string) => void;
+  returnTo: RefObject<{ id: string; top: number | null } | null>;
   refresh: () => void;
-  progress: ReactNode;
   submitting: boolean;
 }) {
   const { query, filter, page, pageSize } = state;
@@ -105,19 +108,20 @@ export function Library({
   const requestedRevision = useRef<number | null>(null);
   const selectionAnchor = useRef<string | null>(null);
   useEffect(() => {
-    const controller = new AbortController();
     setSelected(new Set());
     selectionAnchor.current = null;
+  }, [configured, query, filter, page, pageSize]);
+  useEffect(() => {
+    const controller = new AbortController();
     if (!configured) {
       requestedRevision.current = null;
       setOrder([]);
       dispatchLoad({ type: "UNCONFIGURED" });
       return () => controller.abort();
     }
-    if (!query) dispatchLoad({ type: "LOAD_START" });
+    dispatchLoad({ type: "LOAD_START" });
     const timer = setTimeout(
       () => {
-        dispatchLoad({ type: "LOAD_START" });
         const refresh = requestedRevision.current !== revision;
         void api<{ items: Work[]; total: number; order: WorkNeighbor[] }>(
           `works?${new URLSearchParams({ q: query, status: filter, offset: String((page - 1) * pageSize), limit: String(pageSize), refresh: String(refresh) })}`,
@@ -128,6 +132,12 @@ export function Library({
           .then((result) => {
             if (controller.signal.aborted) return;
             requestedRevision.current = revision;
+            setSelected((previous) => {
+              if (!previous.size) return previous;
+              const valid = new Set(result.items.filter((item) => item.status !== "unsupported").map((item) => item.id));
+              const retained = new Set([...previous].filter((id) => valid.has(id)));
+              return retained.size === previous.size ? previous : retained;
+            });
             setOrder(result.order || []);
             dispatchLoad({
               type: "LOAD_SUCCEEDED",
@@ -149,12 +159,31 @@ export function Library({
       controller.abort();
     };
   }, [configured, query, filter, page, pageSize, revision, setState, setOrder]);
+  const table = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const target = returnTo.current;
+    if (!target || (load.kind !== "ready" && load.kind !== "error")) return;
+    returnTo.current = null;
+    const link = table.current?.querySelector<HTMLAnchorElement>(
+      `a[data-work-id="${CSS.escape(target.id)}"]`,
+    );
+    (link ?? document.getElementById("page-title"))?.focus({ preventScroll: true });
+    if (link && target.top !== null) window.scrollTo(0, target.top);
+    else if (link) link.scrollIntoView({ block: "nearest" });
+    else window.scrollTo(0, 0);
+  }, [load.kind, returnTo]);
   if (!configured || load.kind === "unconfigured") {
-    return <Empty>请先连接 Emby 并选择媒体库</Empty>;
+    return (
+      <Empty>
+        <p>请先连接 Emby 并选择媒体库</p>
+        <ButtonLink href="#settings">前往设置</ButtonLink>
+      </Empty>
+    );
   }
   const rows = load.kind === "ready" || load.kind === "loading" ? load.rows : [];
   const total = load.kind === "ready" || load.kind === "loading" ? load.total : 0;
   const loading = load.kind === "loading";
+  const overLimit = selected.size > batchLimit;
   const error = load.kind === "error" ? load.error : "";
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const results = new Map(
@@ -170,7 +199,7 @@ export function Library({
       return next;
     });
   }
-  const usable = rows
+  const usable = (loading ? [] : rows)
     .filter((w) => w.status !== "unsupported")
     .map((w) => w.id);
   function selectRow(id: string, checked: boolean, shift: boolean) {
@@ -188,7 +217,7 @@ export function Library({
   }
   const checkbox = (w: Work) => (
     <SelectionCheckbox
-      ids={w.status === "unsupported" ? [] : [w.id]}
+      ids={loading || w.status === "unsupported" ? [] : [w.id]}
       selected={selected}
       onChange={(_, checked, shift) => selectRow(w.id, checked, shift)}
       label={`选择 ${w.code || w.title}`}
@@ -215,55 +244,61 @@ export function Library({
       .join(" · ");
   return (
     <div className="space-y-4">
-      <div className="flex min-h-9 flex-wrap items-center gap-2">
-        <p className="text-base tabular-nums">
-          {total} 部作品
-          {selected.size > 0 && (
-            <span className="text-sm text-muted-foreground"> · 选中 {selected.size}</span>
-          )}
-        </p>
-        <RefreshButton
-          onClick={refresh}
-          disabled={!configured}
-          pending={loading}
-          label="刷新作品列表"
-        />
-      </div>
-      {progress}
-      <div className="flex flex-wrap items-center gap-2">
-        <Select
-          label="处理方式"
-          value={action}
-          onChange={(value) => setAction(value as Action)}
-          options={actions}
-        />
-        <Button
-          disabled={submitting || !selected.size}
-          onClick={() => run(async () => {
-            const ids = [...selected];
-            if (await start(ids, action)) {
-              if (selectionAnchor.current !== null && ids.includes(selectionAnchor.current))
-                selectionAnchor.current = null;
-              select(ids, false);
-            }
-          })}
-        >
-          开始处理
-        </Button>
-        {!!selected.size && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              selectionAnchor.current = null;
-              setSelected(new Set());
-            }}
-          >
-            清除选择
-          </Button>
+      <div ref={table} className="work-list overflow-hidden rounded-lg border" aria-busy={loading}>
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-3 pt-3">
+          <div className="flex min-h-9 flex-wrap items-center gap-2">
+            <p className="text-base tabular-nums" role="status">
+              {error ? "作品列表不可用" : loading && !rows.length ? "正在读取作品" : `${total} 部作品`}
+              {selected.size > 0 && (
+                <span className="text-sm text-muted-foreground"> · 选中 {selected.size}</span>
+              )}
+            </p>
+            <RefreshButton
+              onClick={refresh}
+              disabled={!configured}
+              pending={loading}
+              label="刷新作品列表"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              label="处理方式"
+              value={action}
+              onChange={(value) => setAction(value as Action)}
+              options={actions}
+            />
+            <Button
+              disabled={submitting || loading || !selected.size || overLimit}
+              onClick={() => run(async () => {
+                const ids = [...selected];
+                if (await start(ids, action)) {
+                  if (selectionAnchor.current !== null && ids.includes(selectionAnchor.current))
+                    selectionAnchor.current = null;
+                  select(ids, false);
+                }
+              })}
+            >
+              开始处理
+            </Button>
+            {!!selected.size && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  selectionAnchor.current = null;
+                  setSelected(new Set());
+                }}
+              >
+                清除选择
+              </Button>
+            )}
+          </div>
+        </div>
+        {overLimit && (
+          <p role="status" className="px-3 pt-2 text-sm text-destructive">
+            每次最多处理 {batchLimit} 部作品，请减少选择。
+          </p>
         )}
-      </div>
-      <div className="overflow-hidden rounded-lg border">
         <div className="flex flex-wrap items-center gap-2 border-b p-3 sm:gap-3">
           <SearchInput
             value={query}
@@ -288,14 +323,25 @@ export function Library({
             </Button>
           </Alert>
         ) : loading && !rows.length ? (
-          <Empty>正在加载…</Empty>
+          <Empty>正在读取作品…</Empty>
         ) : !rows.length ? (
-          <Empty>{query.trim() || filter ? "没有符合条件的作品" : "媒体库中没有作品"}</Empty>
+          <Empty>
+            <p>{query.trim() || filter ? "没有符合条件的作品" : "媒体库中没有作品"}</p>
+            {query.trim() || filter ? (
+              <Button variant="outline" onClick={() => setState((s) => ({ ...s, query: "", filter: "", page: 1 }))}>
+                清除搜索和筛选
+              </Button>
+            ) : (
+              <ButtonLink variant="outline" href="#settings">
+                检查媒体库设置
+              </ButtonLink>
+            )}
+          </Empty>
         ) : (
-          <Table className="min-w-[760px]">
+          <Table aria-label="作品" className="work-table">
             <TableHeader>
               <TableRow>
-                <TableHead className="w-12 pl-4">{selection}</TableHead>
+                <TableHead className="w-12 pl-4">{selection}<span className="mobile-select-label">选择本页</span></TableHead>
                 <TableHead className="w-36">番号</TableHead>
                 <TableHead>标题</TableHead>
                 <TableHead className="w-44">演员</TableHead>
@@ -326,6 +372,7 @@ export function Library({
                   <TableRow
                     key={w.id}
                     aria-label={`查看 ${w.code || w.title}`}
+                    data-state={selected.has(w.id) ? "selected" : undefined}
                     {...rowNavigation(() => open(w.id))}
                   >
                     <TableCell className="pl-4">{checkbox(w)}</TableCell>
@@ -338,9 +385,20 @@ export function Library({
                       </span>
                     </TableCell>
                     <TableCell>
-                      <span className="block truncate" title={w.title}>
-                        {w.title}
-                      </span>
+                      <a
+                        className="work-title block truncate font-medium underline-offset-4 hover:underline"
+                        data-work-id={w.id}
+                        aria-description={error || undefined}
+                        href={`#library/work/${w.id}`}
+                        onClick={(event) => {
+                          if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                          event.preventDefault();
+                          open(w.id);
+                        }}
+                        title={w.title}
+                      >
+                        {w.title || w.code || "未命名作品"}
+                      </a>
                     </TableCell>
                     <TableCell>
                       <span className="block truncate" title={actors}>
@@ -359,7 +417,7 @@ export function Library({
             </TableBody>
           </Table>
         )}
-        <Pagination
+        {pages > 1 && <Pagination
           page={Math.min(page, pages)}
           pages={pages}
           pageSize={pageSize}
@@ -367,7 +425,7 @@ export function Library({
           onPageSizeChange={(pageSize) =>
             setState((s) => ({ ...s, pageSize, page: 1 }))
           }
-        />
+        />}
       </div>
     </div>
   );

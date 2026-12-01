@@ -14,13 +14,17 @@
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  --muted-foreground: oklch(0.52 0 0);
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
+  --destructive: oklch(0.51 0.2 27.325);
   --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --input: oklch(0.66 0 0);
+  --ring: oklch(0.38 0 0);
+  --control: 2.25rem;
+  --control-compact: 2rem;
+  --touch-target: 2.75rem;
+  --selected: oklch(0.945 0 0);
   --radius: 0.625rem;
 }
 @media (prefers-color-scheme: dark) {
@@ -39,8 +43,9 @@
     --accent-foreground: oklch(0.985 0 0);
     --destructive: oklch(0.704 0.191 22.216);
     --border: oklch(1 0 0 / 10%);
-    --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0 0);
+    --input: oklch(0.53 0 0);
+    --ring: oklch(0.83 0 0);
+    --selected: oklch(0.24 0 0);
   }
 }
 @theme inline {
@@ -99,6 +104,136 @@ html {
   [data-slot="button"],
   [data-slot="select-trigger"],
   [data-slot="input"] {
-    min-height: 2.5rem;
+    min-height: var(--touch-target);
   }
+}
+
+:where(a, button, input, [role="checkbox"], [role="combobox"], summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  [data-slot="button"] { min-inline-size: var(--touch-target); }
+  [data-slot="select-item"] { min-block-size: var(--touch-target); }
+  [data-slot="checkbox"]::after { inset: -0.875rem; }
+}
+
+.work-list {
+  container-type: inline-size;
+}
+.mobile-select-label { display: none; }
+.work-table [data-state="selected"] { background: var(--selected); }
+.work-title:focus-visible { outline-offset: -2px; }
+
+@container (width < 46rem) {
+  .work-table, .work-table thead, .work-table tbody { display: block; }
+  .work-table thead tr { display: flex; padding-inline: 1rem; }
+  .work-table thead th:not(:first-child) { @apply sr-only; }
+  .work-table thead th:first-child {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0;
+    width: auto;
+  }
+  .mobile-select-label { display: inline; }
+  .work-table tbody tr {
+    display: grid;
+    grid-template-columns: 2.25rem minmax(0, 1fr) auto;
+    grid-template-areas:
+      "check title title"
+      "check code status"
+      "check actor version";
+    align-items: center;
+    gap: 0.25rem 0.5rem;
+    padding: 0.625rem 0.75rem;
+  }
+  .work-table tbody td { padding: 0; min-inline-size: 0; }
+  .work-table tbody td:nth-child(1) { grid-area: check; justify-self: center; }
+  .work-table tbody td:nth-child(2) { grid-area: code; color: var(--muted-foreground); }
+  .work-table tbody td:nth-child(3) { grid-area: title; }
+  .work-table tbody td:nth-child(4) { grid-area: actor; color: var(--muted-foreground); }
+  .work-table tbody td:nth-child(5) { grid-area: version; justify-self: end; }
+  .work-table tbody td:nth-child(6) { grid-area: status; justify-self: end; }
+  .work-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+.crop-workspace {
+  grid-template-rows: minmax(0, 1fr) min(7rem, 19dvh);
+}
+@media (min-width: 40rem), (orientation: landscape) {
+  .crop-workspace {
+    grid-template-columns: minmax(0, 1fr) clamp(4.5rem, 16vw, 9rem);
+    grid-template-rows: minmax(0, 1fr);
+  }
+}
+@media (max-height: 30rem) and (orientation: landscape) {
+  .crop-dialog {
+    height: calc(100dvh - 1rem);
+    gap: 0.5rem;
+    grid-template-rows: auto auto minmax(7rem, 1fr) auto;
+    padding: 0.75rem;
+  }
+}
+
+@media (forced-colors: active) {
+  :where(a, button, input, [role="checkbox"], [role="combobox"], summary, [tabindex]):focus-visible {
+    outline-color: Highlight;
+  }
+  .work-table [data-state="selected"] { outline: 1px solid Highlight; outline-offset: -1px; }
+}
+
+.work-overview {
+  grid-template-areas: "identity" "actions" "poster" "metadata";
+}
+.work-identity { grid-area: identity; }
+.work-actions { grid-area: actions; }
+.work-poster { grid-area: poster; }
+.work-metadata { grid-area: metadata; }
+
+@media (min-width: 40rem) {
+  .work-overview {
+    grid-template-columns: minmax(9rem, 12.5rem) minmax(0, 1fr);
+    grid-template-areas: "poster identity" "poster actions" "poster metadata";
+    grid-template-rows: auto auto 1fr;
+  }
+}
+
+.viewer-layout {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas: "image image" "prev next";
+}
+.viewer-image { grid-area: image; }
+[data-image-navigation="previous"] { grid-area: prev; justify-self: end; }
+[data-image-navigation="next"] { grid-area: next; justify-self: start; }
+@media (min-width: 40rem) {
+  .viewer-layout {
+    grid-template-columns: var(--control) minmax(0, 1fr) var(--control);
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-areas: "prev image next";
+  }
+}
+
+
+.batch-meter {
+  appearance: none;
+  overflow: hidden;
+  border-radius: 999px;
+  color: var(--primary);
+  background: var(--muted);
+}
+.batch-meter::-webkit-progress-bar { background: var(--muted); }
+.batch-meter::-webkit-progress-value { background: var(--primary); }
+.batch-meter::-moz-progress-bar { background: var(--primary); }
+
+@media (forced-colors: active) {
+  .batch-meter { appearance: auto; }
 }

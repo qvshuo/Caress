@@ -30,13 +30,22 @@ class Runtime:
                     "CREATE TABLE IF NOT EXISTS batch (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL)"
                 )
                 self.connection.execute(
+                    "CREATE TABLE IF NOT EXISTS batch_items (position INTEGER PRIMARY KEY, data TEXT NOT NULL)"
+                )
+                self.connection.execute(
                     "CREATE TABLE IF NOT EXISTS cooldowns (id TEXT PRIMARY KEY, data TEXT NOT NULL)"
                 )
                 self.connection.execute(
                     "UPDATE scrapes SET status='failed',error=CASE WHEN error IS NOT NULL THEN '服务重启，部分内容可能已写入' ELSE '服务重启，任务未开始写入' END WHERE status='running'"
                 )
-                batch = self.batch()
-                if batch and batch["status"] == BatchStatus.RUNNING:
+                row = self.connection.execute(
+                    "SELECT data FROM batch WHERE id=1"
+                ).fetchone()
+                legacy = json.loads(row[0]) if row else None
+                migrate = legacy is not None and "items" in legacy
+                batch = legacy if migrate else self.batch()
+                running = batch and batch["status"] == BatchStatus.RUNNING
+                if running:
                     for item in batch["items"]:
                         if item["status"] in (
                             BatchItemStatus.PENDING,
@@ -52,12 +61,9 @@ class Runtime:
                     batch.update(
                         status=BatchStatus.INTERRUPTED.value,
                         cancelling=False,
-                        current=[],
                     )
-                    self.connection.execute(
-                        "UPDATE batch SET data=? WHERE id=1",
-                        (json.dumps(batch, ensure_ascii=False),),
-                    )
+                if migrate or running:
+                    self._save_batch(batch, 0)
         except BaseException:
             self.connection.close()
             raise
@@ -74,6 +80,14 @@ class Runtime:
             if row and row["identity"] == identity and row["code"] == code
             else None
         )
+
+    def records(self, server):
+        return {
+            (row["item"], row["identity"], row["code"]): row
+            for row in self.connection.execute(
+                "SELECT * FROM scrapes WHERE server=?", (server,)
+            )
+        }
 
     @staticmethod
     def needs_retry(record) -> bool:
@@ -152,13 +166,47 @@ class Runtime:
 
     def batch(self):
         row = self.connection.execute("SELECT data FROM batch WHERE id=1").fetchone()
-        return json.loads(row[0]) if row else None
+        if row is None:
+            return None
+        batch = json.loads(row[0])
+        batch["items"] = [
+            json.loads(item[0])
+            for item in self.connection.execute(
+                "SELECT data FROM batch_items ORDER BY position"
+            )
+        ]
+        batch["current"] = [
+            item["id"] for item in batch["items"]
+            if item["status"] == BatchItemStatus.RUNNING
+        ]
+        return batch
 
-    def save_batch(self, batch):
+    def _save_batch(self, batch, start):
+        header = {
+            key: value for key, value in batch.items() if key not in ("items", "current")
+        }
+        self.connection.execute(
+            "INSERT INTO batch VALUES (1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+            (json.dumps(header, ensure_ascii=False),),
+        )
+        self.connection.execute("DELETE FROM batch_items WHERE position>=?", (start,))
+        self.connection.executemany(
+            "INSERT INTO batch_items VALUES (?,?)",
+            (
+                (i, json.dumps(item, ensure_ascii=False))
+                for i, item in enumerate(batch["items"][start:], start)
+            ),
+        )
+
+    def save_batch(self, batch, *, start=0):
+        with self.connection:
+            self._save_batch(batch, start)
+
+    def save_batch_item(self, position, item):
         with self.connection:
             self.connection.execute(
-                "INSERT INTO batch VALUES (1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
-                (json.dumps(batch, ensure_ascii=False),),
+                "UPDATE batch_items SET data=? WHERE position=?",
+                (json.dumps(item, ensure_ascii=False), position),
             )
 
     def cooldowns(self):

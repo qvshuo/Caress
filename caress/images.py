@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
+from typing import Literal
 from urllib.parse import unquote, urlsplit
 
 from PIL import Image, UnidentifiedImageError
 
 from .models import SourceId
 
+MAX_IMAGE_BYTES = 32 * 1024 * 1024
 
 def validate_resources() -> None:
     import cv2
@@ -28,6 +31,7 @@ class ImageData:
     format: str
     width: int
     height: int
+    digest: bytes | None = None
 
     @property
     def mime(self):
@@ -36,7 +40,7 @@ class ImageData:
 
 class PngOutput(BytesIO):
     def write(self, data):
-        if self.tell() + len(data) > 32 * 1024 * 1024:
+        if self.tell() + len(data) > MAX_IMAGE_BYTES:
             raise ValueError("PNG 图像超过 32 MiB")
         return super().write(data)
 
@@ -51,8 +55,18 @@ def placeholder_url(source, url):
     )
 
 
-def validate_image(data: bytes) -> ImageData:
-    if len(data) > 32 * 1024 * 1024:
+def digest_pixels(image):
+    digest = hashlib.sha256(str(image.size).encode())
+    for y in range(0, image.height, 128):
+        with image.crop((0, y, image.width, min(y + 128, image.height))) as strip:
+            digest.update(strip.convert("RGBA").tobytes())
+    return digest.digest()
+
+
+def validate_image(
+    data: bytes, *, digest: bool | Literal["landscape"] = False
+) -> ImageData:
+    if len(data) > MAX_IMAGE_BYTES:
         raise ValueError("图片超过 32 MiB")
     try:
         with Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP", "GIF")) as image:
@@ -62,8 +76,12 @@ def validate_image(data: bytes) -> ImageData:
                 raise ValueError("图片尺寸无效")
             if width * height > 40_000_000:
                 raise ValueError("图片超过 4000 万像素")
+            if digest == "landscape":
+                rotated = image.getexif().get(274) in (5, 6, 7, 8)
+                digest = height > width if rotated else width > height
             image.load()
-        return ImageData(data, image_format.lower(), width, height)
+            signature = digest_pixels(image) if digest else None
+        return ImageData(data, image_format.lower(), width, height, signature)
     except (
         UnidentifiedImageError,
         OSError,
@@ -90,19 +108,15 @@ def image_plan(items):
     return plan
 
 
-async def fetch_artwork(client, candidate):
+async def fetch_artwork(client, candidate, *, backdrop=False):
     if placeholder_url(candidate.source, candidate.url):
         raise ValueError("来源返回占位图")
     import asyncio
 
-    return (
-        await asyncio.to_thread(
-            validate_image,
-            await client.image_bytes(
-                candidate.source, candidate.url, candidate.referer
-            ),
-        )
-    ).content
+    data = await client.image_bytes(candidate.source, candidate.url, candidate.referer)
+    return await asyncio.to_thread(
+        validate_image, data, digest="landscape" if backdrop else False
+    )
 
 
 def crop_box(
@@ -161,7 +175,7 @@ def crop_poster(
 ) -> dict:
     from PIL import ImageOps
 
-    if len(data) > 32 * 1024 * 1024:
+    if len(data) > MAX_IMAGE_BYTES:
         raise ValueError("图片超过 32 MiB")
     with Image.open(BytesIO(data)) as image:
         if image.width * image.height > 40_000_000:

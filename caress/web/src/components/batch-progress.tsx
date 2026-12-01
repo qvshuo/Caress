@@ -19,12 +19,14 @@ export function BatchProgress({
   order,
   cancel,
   stopping,
+  submitting,
   offline,
 }: {
   batch: Batch;
   order: WorkNeighbor[];
   cancel: () => void;
   stopping: boolean;
+  submitting: boolean;
   offline: boolean;
 }) {
   const busy = batch.status === "running";
@@ -35,10 +37,11 @@ export function BatchProgress({
   const mixed = new Set(
     batch.items.map((item) => `${item.action}:${item.source ?? ""}`),
   ).size > 1;
+  const labels = new Map(order.map((work) => [work.id, work.label]));
   const label = (item: BatchItem) => {
     const code =
       item.code ||
-      order.find((work) => work.id === item.id)?.label ||
+      labels.get(item.id) ||
       item.id;
     return [
       code,
@@ -68,13 +71,13 @@ export function BatchProgress({
   return (
     <section aria-label="当前批次" className="space-y-2 rounded-lg border p-3 text-sm">
       <div className="flex items-start justify-between gap-3">
-        <p className="tabular-nums text-muted-foreground">
+        <p className="tabular-nums font-medium">
           {heading}
           {` · ${batch.items.filter((i) => i.status === "success").length} 成功 · ${batch.items.filter((i) => i.status === "failed").length} 失败 · ${batch.items.filter((i) => i.status === "skipped").length} 跳过`}
           {cancelled > 0 && ` · ${cancelled} ${interrupted ? "中断" : "取消"}`}
         </p>
         {busy && (
-          <Button size="sm" variant="outline" onClick={cancel} disabled={isStopping}>
+          <Button size="sm" variant="outline" onClick={cancel} disabled={isStopping || submitting}>
             {isStopping ? "正在停止…" : "取消"}
           </Button>
         )}
@@ -82,9 +85,12 @@ export function BatchProgress({
       {isStopping && batch.items.some((item) => item.status === "running" && item.writing) && (
         <p className="text-muted-foreground">当前写入完成后停止</p>
       )}
+      <p className={submitting ? "text-muted-foreground" : "sr-only"} role="status">
+        {submitting ? "正在提交处理请求…" : isStopping ? "正在停止批次" : busy ? "批次正在处理" : heading}
+      </p>
       {busy && (
         <progress
-          className="h-1.5 w-full accent-primary"
+          className="batch-meter block h-1.5 w-full"
           max={batch.items.length || 1}
           value={done}
           aria-label="批次进度"
@@ -93,6 +99,9 @@ export function BatchProgress({
       {busy && offline && (
         <p role="status" className="text-muted-foreground">无法更新任务进度</p>
       )}
+      {busy && !isStopping && current.some((item) => item.writing) && (
+        <p className="text-muted-foreground">正在写回 Emby</p>
+      )}
       {current.length > 0 && (
         <p className="line-clamp-2 wrap-anywhere text-muted-foreground">
           当前：{current.map(label).join(" ")}
@@ -100,7 +109,7 @@ export function BatchProgress({
       )}
       {waiting.length > 0 && (
         <p className="line-clamp-2 wrap-anywhere text-muted-foreground">
-          等待：{waiting.map(label).join(" ")}
+          等待：{waiting.length === 1 ? label(waiting[0]!) : `${waiting.length} 项`}
         </p>
       )}
       {(batch.error || details.length > 0) && (

@@ -36,37 +36,31 @@ class AVbase(Source):
         return data
 
     async def _fetch(self, request: ScrapeRequest) -> SourceResult:
-        if request.source_url:
-            url = self.checked_url(request.source_url)
-        elif request.external_id:
-            url = self.base + "/works/" + quote(request.external_id, safe=":")
-        else:
-            page = await self.client.get(
-                self.id, self.base + "/works?q=" + quote(query_code(request.code))
-            )
-            works = self.props(page).get("works")
-            if not isinstance(works, list):
-                raise FetchError(Status.PARSE_ERROR, "AVbase 搜索页缺少结果区域")
-            candidates = []
-            for work in works:
-                if not isinstance(work, dict):
-                    continue
-                code = work.get("work_id")
-                if not isinstance(code, str):
-                    continue
-                identity = (str(work["prefix"]) + ":" if work.get("prefix") else "") + code
-                candidates.append(
-                    Candidate(
-                        code=code,
-                        title=work.get("title"),
-                        external_id=identity,
-                        url=self.base + "/works/" + quote(identity, safe=":"),
-                    )
+        page = await self.client.get(
+            self.id, self.base + "/works?q=" + quote(query_code(request.code))
+        )
+        works = self.props(page).get("works")
+        if not isinstance(works, list):
+            raise FetchError(Status.PARSE_ERROR, "AVbase 搜索页缺少结果区域")
+        candidates = []
+        for work in works:
+            if not isinstance(work, dict):
+                continue
+            code = work.get("work_id")
+            if not isinstance(code, str):
+                continue
+            identity = (str(work["prefix"]) + ":" if work.get("prefix") else "") + code
+            candidates.append(
+                Candidate(
+                    code=code,
+                    title=work.get("title"),
+                    url=self.base + "/works/" + quote(identity, safe=":"),
                 )
-            selected = self.select(request, candidates)
-            if not selected:
-                return self.missed(request)
-            url = self.checked_url(selected.url)
+            )
+        selected = self.select(request, candidates)
+        if not selected:
+            return self.missed(request)
+        url = self.checked_url(selected.url)
         page = await self.client.get(self.id, url)
         work = self.props(page).get("work")
         if not isinstance(work, dict) or not work.get("work_id") or not work.get("title"):

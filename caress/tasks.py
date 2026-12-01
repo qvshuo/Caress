@@ -16,6 +16,8 @@ from .runtime import BACKDROP_RETRY_SENTINEL, now
 
 logger = logging.getLogger(__name__)
 
+DIRECT_MEMBERSHIP_LIMIT = 4
+
 
 def new_batch(batch_id: str) -> dict:
     return {
@@ -24,7 +26,6 @@ def new_batch(batch_id: str) -> dict:
         "cancelling": False,
         "started_at": now(),
         "items": [],
-        "current": [],
     }
 
 
@@ -112,6 +113,7 @@ class BatchRunner:
             self.batch = new_batch(uuid.uuid4().hex)
             self.queue.clear()
         batch = self.batch
+        start = len(batch["items"])
         active = {
             (row["id"], row["action"], row["source"])
             for row in batch["items"]
@@ -125,11 +127,12 @@ class BatchRunner:
         if rows:
             batch["items"].extend(rows)
             self.queue.append({"action": action, "source": source, "items": rows})
-        self.service.runtime.save_batch(batch)
+        runtime = self.service.runtime
+        runtime.save_batch(batch, start=start)
         if not self.running:
             settings = self.service.settings.model_copy(deep=True)
             self.task = asyncio.create_task(self._drain(batch, settings))
-        return batch
+        return runtime.batch()
 
     async def _drain(self, batch, settings):
         allowed = set()
@@ -160,7 +163,7 @@ class BatchRunner:
                         )
                     else:
                         mark_item_cancelled(row, writing=bool(row.get("writing")))
-            batch.update(cancelling=False, current=[], finished_at=now())
+            batch.update(cancelling=False, finished_at=now())
             try:
                 self.service.runtime.save_batch(batch)
                 logger.info(
@@ -179,7 +182,9 @@ class BatchRunner:
             task, ident = self.task, self.batch["id"]
             if not task.cancelling():
                 self.batch["cancelling"] = True
-                self.service.runtime.save_batch(self.batch)
+                self.service.runtime.save_batch(
+                    self.batch, start=len(self.batch["items"])
+                )
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             batch = self.service.runtime.batch()
@@ -191,7 +196,6 @@ class BatchRunner:
                 batch.update(
                     status=BatchStatus.CANCELLED.value,
                     cancelling=False,
-                    current=[],
                     finished_at=now(),
                 )
                 for row in batch["items"]:
@@ -210,23 +214,20 @@ class BatchRunner:
         client = None
         processor = None
 
-        def save():
-            batch["current"] = [
-                i["id"] for i in batch["items"] if i["status"] == BatchItemStatus.RUNNING
-            ]
-            runtime.save_batch(batch)
-
         try:
             client = await lease.__aenter__()
-            if not allowed:
-                allowed.update({str(i["Id"]) async for i in client.items()})
+            if not allowed and len(job["items"]) > DIRECT_MEMBERSHIP_LIMIT:
+                allowed.update({str(i["Id"]) async for i in client.items(full=False)})
             expanded = [
                 row for row in job["items"] if row["status"] != BatchItemStatus.PENDING
             ]
             seen = {row["id"] for row in expanded}
             original = {id(row) for row in job["items"]}
+            pending = {}
+            indexed = 0
 
             async def expand(ident):
+                nonlocal indexed
                 if ident in seen:
                     return
                 seen.add(ident)
@@ -249,15 +250,13 @@ class BatchRunner:
                 expanded.append(
                     new_batch_item(ident, job["action"], job["source"], code=code)
                 )
-                for pending in batch["items"]:
-                    if (
-                        id(pending) not in original
-                        and pending["id"] == ident
-                        and pending["status"] == BatchItemStatus.PENDING
-                        and (pending["action"], pending["source"])
-                        == (job["action"], job["source"])
-                    ):
-                        mark_item_skipped(pending, note="已合并到关联作品")
+                for row in batch["items"][indexed:]:
+                    if id(row) not in original and row["status"] == BatchItemStatus.PENDING:
+                        pending[row["id"], row["action"], row["source"]] = row
+                indexed = len(batch["items"])
+                queued = pending.pop((ident, job["action"], job["source"]), None)
+                if queued is not None:
+                    mark_item_skipped(queued, note="已合并到关联作品")
                 try:
                     others = [str(p["Id"]) for p in await client.parts(item)]
                 except (httpx.HTTPError, ValueError) as exc:
@@ -282,12 +281,12 @@ class BatchRunner:
                 i for i, row in enumerate(batch["items"]) if id(row) in original
             )
             batch["items"] = [row for row in batch["items"] if id(row) not in original]
-            batch["items"][position:position] = sorted(
-                expanded, key=lambda row: row["code"] or ""
-            )
+            ordered = sorted(expanded, key=lambda row: row["code"] or "")
+            batch["items"][position:position] = ordered
+            positions = {id(row): index for index, row in enumerate(ordered, position)}
             job["items"] = expanded
             remaining = Counter(row["code"] for row in expanded)
-            save()
+            runtime.save_batch(batch, start=position)
             with TemporaryDirectory(prefix="caress-batch-") as temporary:
                 async with WorkProcessor(settings, runtime, temporary) as processor:
                     semaphore = asyncio.Semaphore(4)
@@ -321,20 +320,17 @@ class BatchRunner:
                                     return
                                 mark_item_running(row)
                                 runtime.mark_preparing(server, row["id"], identity, code)
-                                save()
+                                runtime.save_batch_item(positions[id(row)], row)
                                 prepared = await processor.prepare(code, job["source"])
                                 source = prepared.source
-                                row["warnings"] = [
-                                    *row.get("warnings", []),
-                                    *await processor.prepare_write(
-                                        client, item, prepared, images, replace=replace
-                                    ),
-                                ]
+                                warnings, poster = await processor.prepare_write(
+                                    client, item, prepared, replace=replace
+                                )
+                                row["warnings"] = [*row.get("warnings", []), *warnings]
                                 if not await client.contains(row["id"]):
                                     raise ValueError("作品已移出所选媒体库，未写入")
-                                live_code, live_identity, live_media = identify(
-                                    await client.item(row["id"])
-                                )
+                                original = await client.item(row["id"])
+                                live_code, live_identity, live_media = identify(original)
                                 if (live_code, live_identity) != (code, identity):
                                     raise ValueError(
                                         "刮削期间 Emby 作品已变化，请刷新列表"
@@ -344,13 +340,15 @@ class BatchRunner:
                                 writing = True
                                 mark_item_writing(row)
                                 runtime.mark_writing(server, row["id"], identity, code)
-                                save()
+                                runtime.save_batch_item(positions[id(row)], row)
                                 write_task = asyncio.create_task(
                                     processor.write(
                                         client,
                                         row["id"],
                                         prepared,
                                         live_media,
+                                        original,
+                                        poster,
                                         replace=replace,
                                     )
                                 )
@@ -440,13 +438,9 @@ class BatchRunner:
                             )
                             work_code.reset(work_token)
                             remaining[reserved_code] -= 1
-                            try:
-                                if remaining[reserved_code] == 0:
-                                    await processor.release(
-                                        reserved_code, job["source"]
-                                    )
-                            finally:
-                                save()
+                            runtime.save_batch_item(positions[id(row)], row)
+                            if remaining[reserved_code] == 0:
+                                await processor.release(reserved_code, job["source"])
 
                     try:
                         async with asyncio.TaskGroup() as group:
@@ -463,10 +457,14 @@ class BatchRunner:
             for row in job["items"]:
                 if row["status"] in (BatchItemStatus.PENDING, BatchItemStatus.RUNNING):
                     mark_item_failed(row, error)
+            runtime.save_batch(batch)
         finally:
+            interrupted = False
             for row in job["items"]:
                 if row["status"] in (BatchItemStatus.PENDING, BatchItemStatus.RUNNING):
                     mark_item_cancelled(row, writing=bool(row.get("writing")))
-            save()
+                    interrupted = True
+            if interrupted:
+                runtime.save_batch(batch)
             if client is not None:
                 await lease.__aexit__(None, None, None)

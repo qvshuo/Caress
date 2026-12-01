@@ -315,6 +315,31 @@ async def test_no_source_values_skip_without_inventing_success(flow, previous):
 
 
 @pytest.mark.asyncio
+async def test_poster_removed_during_scrape_must_be_prepared_before_any_write(flow):
+    flow.items["1"]["Overview"] = ""
+    flow.artwork = [("Primary", image_bytes(size=(1, 1)))]
+    flow.during = lambda: flow.images["1"].pop("Primary")
+
+    row = (await flow.run())[0]
+
+    assert row["status"] == "failed"
+    assert "封面准备失败" in row["error"]
+    assert flow.items["1"]["Overview"] == ""
+    assert not flow.posts
+
+
+@pytest.mark.asyncio
+async def test_batch_does_not_write_to_a_rebuilt_item(flow):
+    flow.during = lambda: flow.items["1"].update(DateCreated="2026-02-01")
+
+    row = (await flow.run("force"))[0]
+
+    assert row["status"] == "failed"
+    assert "作品已变化" in row["error"]
+    assert not flow.posts
+
+
+@pytest.mark.asyncio
 async def test_manual_edit_during_fetch_is_preserved_and_operation_skips(flow):
     flow.items["1"]["Overview"] = ""
 

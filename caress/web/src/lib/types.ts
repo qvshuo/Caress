@@ -91,6 +91,7 @@ export interface Batch {
   current: string[];
 }
 export interface Settings {
+  batch_limit: number;
   configured: boolean;
   emby: {
     url: string;

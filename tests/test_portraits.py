@@ -155,16 +155,17 @@ async def test_standard_emby_person_receives_portrait_without_javdb_id(processor
         image_info=AsyncMock(return_value=[]),
         upload=AsyncMock(),
     )
-    preparation_warnings = await processor.prepare_write(
-        client, {}, prepared, [], replace=False
+    item_dto = {"Id": "work"}
+    preparation_warnings, poster = await processor.prepare_write(
+        client, item_dto, prepared, replace=False
     )
     warnings, changed, _ = await processor.write(
-        client, "work", prepared, [], replace=False
+        client, "work", prepared, [], item_dto, poster, replace=False
     )
     warnings = preparation_warnings + warnings
     assert changed and not warnings
     client.upload.assert_awaited_once_with("0", "Primary", image_bytes())
-    await processor.write(client, "other", prepared, [], replace=False)
+    await processor.write(client, "other", prepared, [], {"Id": "other"}, None, replace=False)
     assert client.upload.await_count == 1
     assert processor.portraits.document.await_count == 1
 
@@ -187,11 +188,12 @@ async def test_failed_portrait_keeps_canonical_name_and_other_metadata(processor
         image_info=AsyncMock(return_value=[]),
         upload=AsyncMock(),
     )
-    preparation_warnings = await processor.prepare_write(
-        client, {}, prepared, [], replace=False
+    item_dto = {"Id": "work"}
+    preparation_warnings, poster = await processor.prepare_write(
+        client, item_dto, prepared, replace=False
     )
     warnings, changed, _ = await processor.write(
-        client, "work", prepared, [], replace=False
+        client, "work", prepared, [], item_dto, poster, replace=False
     )
     warnings = preparation_warnings + warnings
     assert changed and warnings == ["演员头像获取失败：offline"]
@@ -247,4 +249,4 @@ async def test_portrait_programming_error_is_not_reported_as_network_warning(pro
         image_info=image_info,
     )
     with pytest.raises(TypeError, match="programming error"):
-        await processor.write(client, "1", prepared, [], replace=False)
+        await processor.write(client, "1", prepared, [], {"Id": "1"}, None, replace=False)

@@ -1,3 +1,4 @@
+import type { ComponentProps } from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 import { Button as ButtonPrimitive } from "@base-ui/react/button";
@@ -8,18 +9,19 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default: "bg-primary text-primary-foreground hover:bg-primary/90",
+        destructive: "bg-destructive text-white hover:bg-destructive/90 dark:text-background",
         outline:
           "border bg-background hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
         ghost:
           "hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50",
         navigation:
-          "aria-[current=page]:bg-background aria-[current=page]:text-foreground aria-[current=page]:shadow-sm hover:bg-background/60",
+          "aria-[current=page]:bg-background aria-[current=page]:underline underline-offset-4 aria-[current=page]:text-foreground aria-[current=page]:shadow-sm hover:bg-background/60",
       },
       size: {
-        navigation: "h-8 flex-1 px-3",
-        default: "h-9 px-4 py-2 has-[>svg]:px-3",
-        sm: "h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5",
-        icon: "size-9",
+        navigation: "h-(--control-compact) flex-1 px-3",
+        default: "h-(--control) px-4 py-2 has-[>svg]:px-3",
+        sm: "h-(--control-compact) gap-1.5 rounded-md px-3 has-[>svg]:px-2.5",
+        icon: "size-(--control)",
       },
     },
     defaultVariants: {
@@ -47,4 +49,11 @@ function Button({
   );
 }
 
-export { Button };
+function ButtonLink({ className, variant = "default", size = "default", ...props }:
+  ComponentProps<"a"> & VariantProps<typeof buttonVariants>) {
+  return (
+    <a data-slot="button" className={cn(buttonVariants({ variant, size, className }))} {...props} />
+  );
+}
+
+export { Button, ButtonLink };

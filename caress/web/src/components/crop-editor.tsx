@@ -8,7 +8,7 @@ import {
 } from "react";
 import ReactCrop, { type PercentCrop } from "react-image-crop";
 import {
-  LoaderCircle,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, LoaderCircle, Minus, Plus,
   RotateCcw,
   ScanFace,
 } from "lucide-react";
@@ -305,6 +305,23 @@ export default function CropEditor({
       : state.kind === "ready"
         ? state.previewError || state.noticeError
         : "";
+  function adjust(dx: number, dy: number, zoom: number) {
+    if (state.kind !== "ready" || !crop || !canAdjust) return;
+    const [x, y, width, height] = cropBox(state.selection, crop.width, crop.height);
+    const step = Math.max(1, Math.round(Math.min(crop.width, crop.height) / 50));
+    const maxUnit = Math.min(Math.floor(crop.width / 2), Math.floor(crop.height / 3));
+    const unit = Math.max(1, Math.min(maxUnit, width / 2 + zoom * step));
+    const changed: Crop["box"] = [
+      Math.round(x + (width - unit * 2) / 2) + dx * step,
+      Math.round(y + (height - unit * 3) / 2) + dy * step,
+      unit * 2,
+      unit * 3,
+    ];
+    const next = cropBox(percentCrop(changed, crop.width, crop.height), crop.width, crop.height);
+    if (next.every((value, index) => value === crop.box[index]) && !state.previewError) return;
+    dispatch({ type: "DRAG_CHANGE", selection: percentCrop(next, crop.width, crop.height) });
+    void preview(next);
+  }
   return (
     <Dialog
       open
@@ -314,42 +331,66 @@ export default function CropEditor({
     >
       <DialogContent
         aria-describedby={undefined}
-        className="h-[90dvh] grid-rows-[auto_auto_minmax(0,1fr)_auto] overflow-hidden sm:max-w-4xl"
+        showCloseButton={!saving}
+        className="crop-dialog h-[90dvh] grid-rows-[auto_auto_minmax(7rem,1fr)_auto] overflow-y-auto sm:max-w-4xl"
       >
         <DialogHeader>
           <DialogTitle>裁剪封面</DialogTitle>
         </DialogHeader>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            disabled={!canReload}
-            onClick={() => void acquire(true)}
-          >
-            {reloadingSource ? "正在获取封面…" : "重新获取封面"}
-          </Button>
-          <Button
-            variant="outline"
-            disabled={!canAdjust}
-            onClick={() => void preview()}
-          >
-            <ScanFace className="size-4" />
-            自动裁剪
-          </Button>
-          <Button
-            variant="outline"
-            size="icon"
-            aria-label="重置选框"
-            title="重置选框"
-            disabled={!canAdjust}
-            onClick={() => void preview(undefined, true)}
-          >
-            <RotateCcw />
-          </Button>
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              disabled={!canReload}
+              onClick={() => void acquire(true)}
+            >
+              {reloadingSource ? "正在获取封面…" : "重新获取封面"}
+            </Button>
+            <Button
+              variant="outline"
+              disabled={!canAdjust}
+              onClick={() => void preview()}
+            >
+              <ScanFace className="size-4" />
+              自动裁剪
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label="重置选框"
+              title="重置选框"
+              disabled={!canAdjust}
+              onClick={() => void preview(undefined, true)}
+            >
+              <RotateCcw />
+            </Button>
+          </div>
+          {crop && (
+            <details className="text-sm">
+              <summary className="w-fit rounded px-2 py-1.5">精确调整</summary>
+              <div role="group" aria-label="移动和缩放选框" className="mt-2 flex flex-wrap gap-2">
+                {([
+                  ["向左移动", ArrowLeft, -1, 0, 0],
+                  ["向上移动", ArrowUp, 0, -1, 0],
+                  ["向下移动", ArrowDown, 0, 1, 0],
+                  ["向右移动", ArrowRight, 1, 0, 0],
+                  ["缩小选框", Minus, 0, 0, -1],
+                  ["放大选框", Plus, 0, 0, 1],
+                ] as const).map(([label, Icon, dx, dy, zoom]) => (
+                  <Button key={label} size="icon" variant="outline" aria-label={label} title={label}
+                    aria-disabled={!canAdjust} onClick={() => adjust(dx, dy, zoom)}>
+                    <Icon />
+                  </Button>
+                ))}
+              </div>
+            </details>
+          )}
         </div>
         {crop ? (
-          <div className="grid min-h-0 grid-rows-[minmax(0,1fr)_112px] gap-4 sm:grid-cols-[minmax(0,1fr)_144px] sm:grid-rows-1">
+          <div className="crop-workspace grid min-h-0 gap-4">
             <div
               ref={setFrame}
+              data-slot="crop-stage"
               className="flex min-h-0 min-w-0 items-center justify-center overflow-hidden rounded-md bg-muted p-2"
             >
               <ReactCrop
@@ -420,6 +461,7 @@ export default function CropEditor({
           </div>
         )}
         <div className="flex flex-wrap items-center justify-end gap-3">
+          {busy && <p role="status" className="mr-auto text-sm text-muted-foreground">作品处理完成后可保存封面</p>}
           {alertMessage && (
             <p role="alert" className="mr-auto text-sm text-destructive">
               {alertMessage}

@@ -63,7 +63,7 @@ export function Select({
 }
 export function StickyActions({ children }: { children: ReactNode }) {
   return (
-    <div className="sticky bottom-0 z-20 flex items-center justify-end gap-3 border-t bg-background py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+    <div className="sticky bottom-0 z-20 flex flex-wrap items-center justify-end gap-3 [&>p]:mr-auto [&>p]:max-w-full [&>p]:wrap-anywhere border-t bg-background py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
       {children}
     </div>
   );

@@ -22,41 +22,34 @@ class JavDBWeb(Source):
     default_url = "https://javdb.com"
 
     async def _fetch(self, request: ScrapeRequest) -> SourceResult:
-        if request.source_url:
-            url = self.checked_url(request.source_url)
-        elif request.external_id:
-            if not request.external_id.isalnum():
-                raise FetchError(Status.UNSUPPORTED, "JavDB 作品 ID 无效")
-            url = self.base + "/v/" + request.external_id
-        else:
-            search = await self.client.get(
-                self.id,
-                self.base
-                + "/search?"
-                + urlencode({"q": query_code(request.code), "f": "all", "locale": "zh"}),
+        search = await self.client.get(
+            self.id,
+            self.base
+            + "/search?"
+            + urlencode({"q": query_code(request.code), "f": "all", "locale": "zh"}),
+        )
+        selector = search.selector()
+        empty = selector.css(".empty-message")
+        if any(
+            str(node.get_all_text()).strip() in ("暫無內容", "暂无内容", "No results", "No results found")
+            for node in empty
+        ):
+            return self.missed(request)
+        if not selector.css(".movie-list"):
+            raise FetchError(Status.PARSE_ERROR, "JavDB 搜索页缺少结果区域")
+        candidates = [
+            Candidate(
+                code=code,
+                title=text(node, './/div[contains(@class,"video-title")]//text()'),
+                url=urljoin(self.base, node.attrib["href"]),
             )
-            selector = search.selector()
-            empty = selector.css(".empty-message")
-            if any(
-                str(node.get_all_text()).strip() in ("暫無內容", "暂无内容", "No results", "No results found")
-                for node in empty
-            ):
-                return self.missed(request)
-            if not selector.css(".movie-list"):
-                raise FetchError(Status.PARSE_ERROR, "JavDB 搜索页缺少结果区域")
-            candidates = [
-                Candidate(
-                    code=code,
-                    title=text(node, './/div[contains(@class,"video-title")]//text()'),
-                    url=urljoin(self.base, node.attrib["href"]),
-                )
-                for node in selector.css("a.box[href]")
-                if (code := text(node, './/div[contains(@class,"video-title")]/strong/text()'))
-            ]
-            selected = self.select(request, candidates)
-            if not selected:
-                return self.missed(request)
-            url = self.checked_url(selected.url)
+            for node in selector.css("a.box[href]")
+            if (code := text(node, './/div[contains(@class,"video-title")]/strong/text()'))
+        ]
+        selected = self.select(request, candidates)
+        if not selected:
+            return self.missed(request)
+        url = self.checked_url(selected.url)
         page = await self.client.get(self.id, url + ("&" if "?" in url else "?") + "locale=zh")
         return self.parse(request, page)
 

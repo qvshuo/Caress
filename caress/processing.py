@@ -2,13 +2,11 @@ import asyncio
 import hashlib
 import shutil
 from dataclasses import dataclass, field
-from io import BytesIO
 from pathlib import Path
 
 import httpx
-from PIL import Image
 
-from .emby import ImageWriteError, image_pixels_match, pixel_digest, sync_error
+from .emby import ImageWriteError, image_pixels_match, sync_error
 from .http import FetchError
 from .images import crop_poster, fetch_artwork, image_plan
 from .models import Actor, ScrapeRequest, Status
@@ -150,24 +148,19 @@ class WorkProcessor:
                     entry[1].append(kind)
             for url, (candidate, kinds) in planned.items():
                 try:
-                    data = await fetch_artwork(self.scraper.client, candidate)
-                    if "Backdrop" in kinds:
-                        with Image.open(BytesIO(data)) as image:
-                            width, height = image.size
-                            if image.getexif().get(274) in (5, 6, 7, 8):
-                                width, height = height, width
-                        if width <= height:
-                            kinds = [kind for kind in kinds if kind != "Backdrop"]
+                    image = await fetch_artwork(
+                        self.scraper.client, candidate, backdrop="Backdrop" in kinds
+                    )
+                    if "Backdrop" in kinds and image.digest is None:
+                        kinds.remove("Backdrop")
                     if not kinds:
                         continue
                     path = folder / (
                         hashlib.sha256(url.encode()).hexdigest() + ".original"
                     )
-                    await asyncio.to_thread(path.write_bytes, data)
-                    if "Backdrop" in kinds:
-                        prepared.digests[path] = await asyncio.to_thread(
-                            pixel_digest, data
-                        )
+                    await asyncio.to_thread(path.write_bytes, image.content)
+                    if image.digest is not None:
+                        prepared.digests[path] = image.digest
                     prepared.images.extend((kind, path) for kind in kinds)
                 except (FetchError, ValueError, OSError) as exc:
                     prepared.errors.extend(
@@ -183,31 +176,8 @@ class WorkProcessor:
             await asyncio.to_thread(shutil.rmtree, folder)
             raise
 
-    async def prepare_write(self, client, item, prepared, images, *, replace):
+    async def prepare_write(self, client, item, prepared, *, replace):
         warnings = []
-        has_primary = any(row["ImageType"] == "Primary" for row in images)
-        if replace or not has_primary:
-            errors = [message for kind, message in prepared.errors if kind == "Primary"]
-            if errors:
-                raise ValueError("封面准备失败：" + "; ".join(errors))
-            path = next((p for kind, p in prepared.images if kind == "Primary"), None)
-            if path is not None:
-                async with prepared.poster_lock:
-                    poster = path.parent / "poster.png"
-                    if not poster.exists():
-                        try:
-                            result = await asyncio.to_thread(
-                                crop_poster, await asyncio.to_thread(path.read_bytes)
-                            )
-                            await asyncio.to_thread(
-                                poster.write_bytes, result["content"]
-                            )
-                        except (ValueError, OSError) as exc:
-                            raise ValueError(f"封面准备失败：{exc}") from exc
-            elif replace:
-                warnings.append(
-                    "未获取到新封面，已保留原封面" if has_primary else "未获取到封面"
-                )
         async with self.people_lock:
             actors = [p for p in item.get("People", []) if p.get("Type") == "Actor"]
             for mapping in prepared.mappings:
@@ -240,14 +210,42 @@ class WorkProcessor:
                         warnings.append("演员头像获取失败：" + result["error"])
                 except (ValueError, OSError, httpx.HTTPError) as exc:
                     warnings.append("演员头像准备失败：" + sync_error(exc))
-        return warnings
+        poster = None
+        original = next((path for kind, path in prepared.images if kind == "Primary"), None)
+        errors = [message for kind, message in prepared.errors if kind == "Primary"]
+        if replace or original is not None or errors:
+            images = await client.image_info(str(item["Id"]))
+            has_primary = any(row["ImageType"] == "Primary" for row in images)
+            if replace or not has_primary:
+                if errors:
+                    raise ValueError("封面准备失败：" + "; ".join(errors))
+                if original is not None:
+                    cache = original.parent / "poster.png"
+                    async with prepared.poster_lock:
+                        try:
+                            if cache.exists():
+                                poster = await asyncio.to_thread(cache.read_bytes)
+                            else:
+                                result = await asyncio.to_thread(
+                                    crop_poster, await asyncio.to_thread(original.read_bytes)
+                                )
+                                poster = result["content"]
+                                await asyncio.to_thread(cache.write_bytes, poster)
+                        except (ValueError, OSError) as exc:
+                            raise ValueError(f"封面准备失败：{exc}") from exc
+                elif replace:
+                    warnings.insert(
+                        0, "未获取到新封面，已保留原封面" if has_primary else "未获取到封面"
+                    )
+        return warnings, poster
 
-    async def write(self, client, ident, prepared, media, *, replace):
+    async def write(self, client, ident, prepared, media, original, poster, *, replace):
         current, changed = await client.write_metadata(
-            ident, prepared.metadata, media, replace=replace
+            ident, prepared.metadata, media, original, replace=replace
         )
-        existing = await client.image_info(ident)
-        has_primary = any(row["ImageType"] == "Primary" for row in existing)
+        has_primary = poster is not None and any(
+            row["ImageType"] == "Primary" for row in await client.image_info(ident)
+        )
         warnings = [*prepared.warnings, *(message for _, message in prepared.errors)]
         retry_backdrops = any(kind == "Backdrop" for kind, _ in prepared.errors)
         if replace and not retry_backdrops:
@@ -274,15 +272,14 @@ class WorkProcessor:
                 warnings.append(f"背景图读取失败，未追加图片：{exc}")
                 signatures = None
         for kind, path in prepared.images:
-            if kind == "Primary" and has_primary and not replace:
-                continue
             if kind == "Primary":
-                data = await asyncio.to_thread((path.parent / "poster.png").read_bytes)
+                if poster is None or (has_primary and not replace):
+                    continue
                 if has_primary:
                     try:
                         current_image = await client.image(ident, "Primary")
                         if await asyncio.to_thread(
-                            image_pixels_match, data, current_image.content
+                            image_pixels_match, poster, current_image.content
                         ):
                             continue
                     except ValueError:
@@ -290,7 +287,7 @@ class WorkProcessor:
                     except httpx.HTTPStatusError as exc:
                         if exc.response.status_code != 404:
                             raise
-                await client.upload(ident, kind, data)
+                await client.upload(ident, kind, poster)
                 has_primary = True
                 changed = True
             elif not replace and signatures is not None:

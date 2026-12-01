@@ -23,36 +23,31 @@ class AirAV(Source):
     default_url = "https://airav.io"
 
     async def _fetch(self, request: ScrapeRequest) -> SourceResult:
-        if request.source_url:
-            url = self.checked_url(request.source_url)
-        elif request.external_id:
-            url = self.base + "/video?hid=" + quote(request.external_id, safe="")
-        else:
-            term = request.code.replace("FC2PPV-", "FC2-PPV-", 1)
-            page = await self.client.get(self.id, self.base + "/search_result?kw=" + quote(term))
-            selector = page.selector()
-            cards = selector.css("div.oneVideo")
-            candidates = []
-            for node in cards:
-                heading = text(node, ".//h5//text()") or ""
-                href = text(node, ".//a/@href")
-                if href and (match := re.match(r"^(\S+)", heading)):
-                    candidates.append(
-                        Candidate(code=match[1], title=heading, url=urljoin(self.base, href))
-                    )
-            selected = self.select(request, candidates)
-            if not selected:
-                # Empty pages omit the result grid, but retain the query and zero-page form.
-                heading = " ".join((text(selector, "//h1//text()") or "").split())
-                empty = (heading == f"{term} 的搜尋結果"
-                         and bool(selector.css('input[name="idx"][max="0"]'))
-                         and any(node.attrib.get("value") == term for node in selector.css('input[name="kw"]')))
-                if cards and not candidates:
-                    raise FetchError(Status.PARSE_ERROR, "AirAV 搜索结果缺少番号或链接")
-                if not cards and not empty:
-                    raise FetchError(Status.PARSE_ERROR, "AirAV 搜索页面缺少结果区域")
-                return self.missed(request)
-            url = self.checked_url(selected.url)
+        term = request.code.replace("FC2PPV-", "FC2-PPV-", 1)
+        page = await self.client.get(self.id, self.base + "/search_result?kw=" + quote(term))
+        selector = page.selector()
+        cards = selector.css("div.oneVideo")
+        candidates = []
+        for node in cards:
+            heading = text(node, ".//h5//text()") or ""
+            href = text(node, ".//a/@href")
+            if href and (match := re.match(r"^(\S+)", heading)):
+                candidates.append(
+                    Candidate(code=match[1], title=heading, url=urljoin(self.base, href))
+                )
+        selected = self.select(request, candidates)
+        if not selected:
+            # Empty pages omit the result grid, but retain the query and zero-page form.
+            heading = " ".join((text(selector, "//h1//text()") or "").split())
+            empty = (heading == f"{term} 的搜尋結果"
+                     and bool(selector.css('input[name="idx"][max="0"]'))
+                     and any(node.attrib.get("value") == term for node in selector.css('input[name="kw"]')))
+            if cards and not candidates:
+                raise FetchError(Status.PARSE_ERROR, "AirAV 搜索结果缺少番号或链接")
+            if not cards and not empty:
+                raise FetchError(Status.PARSE_ERROR, "AirAV 搜索页面缺少结果区域")
+            return self.missed(request)
+        url = self.checked_url(selected.url)
         page = await self.client.get(self.id, url)
         selector = page.selector()
         code = text(selector, '//li[contains(text(),"番")]/span/text()')

@@ -27,13 +27,7 @@ class Uncensored(Source):
         if not match:
             raise FetchError(Status.UNSUPPORTED, "番号不属于该官方来源")
         identity = match[1]
-        if request.external_id and request.external_id != identity:
-            raise FetchError(Status.IDENTITY_MISMATCH, "官方作品 ID 与番号不匹配")
         url = self.base + self.detail_path.format(identity)
-        if request.source_url:
-            url = self.checked_url(request.source_url)
-            if urlparse(url).path.rstrip("/") != self.detail_path.format(identity).rstrip("/"):
-                raise FetchError(Status.IDENTITY_MISMATCH, "官方作品地址与番号不匹配")
         page = await self.client.get(self.id, url)
         self.checked_url(page.url)
         if urlparse(page.url).path.rstrip("/") != self.detail_path.format(identity).rstrip("/"):
@@ -48,13 +42,7 @@ class OnePondo(Uncensored):
     detail_path = "/dyn/phpauto/movie_details/movie_id/{}.json"
 
     async def _fetch(self, request: ScrapeRequest) -> SourceResult:
-        # User URLs point to the work page, while metadata comes from its JSON document.
-        if request.source_url:
-            match = re.fullmatch(self.pattern, request.code)
-            url = self.checked_url(request.source_url)
-            if not match or urlparse(url).path.rstrip("/") != "/movies/" + match[1]:
-                raise FetchError(Status.IDENTITY_MISMATCH, "一本道作品地址与番号不匹配")
-        identity, page = await self.document(request.model_copy(update={"source_url": None}))
+        identity, page = await self.document(request)
         data = page.json()
         if isinstance(data, dict) and (data.get("error") or data.get("errors") or data.get("success") is False):
             raise FetchError(Status.PARSE_ERROR, json_error(data))

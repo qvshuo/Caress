@@ -23,11 +23,7 @@ class FC2(Source):
         if not request.code.startswith("FC2PPV-"):
             raise FetchError(Status.UNSUPPORTED, "FC2 官方来源只支持 FC2PPV 番号")
         article_id = request.code.removeprefix("FC2PPV-")
-        url = (
-            self.checked_url(request.source_url)
-            if request.source_url
-            else self.base + f"/article/{article_id}/?lang=ja"
-        )
+        url = self.base + f"/article/{article_id}/?lang=ja"
         try:
             page = await self.client.get(self.id, url, cookies={"language": "ja", "wei6H": "1"})
         except FetchError as exc:

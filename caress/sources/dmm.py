@@ -110,40 +110,18 @@ class DMM(Source):
     async def _fetch(self, request: ScrapeRequest) -> SourceResult:
         if request.code.startswith("FC2PPV-"):
             raise FetchError(Status.UNSUPPORTED, "DMM 不支持 FC2 番号")
-        cid = request.external_id
-        if request.source_url:
-            from_url = cid_from_url(request.source_url)
-            if not from_url:
-                raise FetchError(
-                    Status.UNSUPPORTED, "请提供包含作品 ID 的 DMM 官方地址"
-                )
-            if cid and cid.lower() != from_url:
-                raise FetchError(Status.IDENTITY_MISMATCH, "指定的作品 ID 与地址不一致")
-            cid = from_url
-        work = None
-        if cid:
-            cid = cid.lower()
-            if not re.fullmatch(r"[a-z0-9_]{3,80}", cid):
-                raise FetchError(Status.UNSUPPORTED, "DMM 作品 ID 无效")
-            if not cid_matches_number(cid, request.code):
-                raise FetchError(
-                    Status.IDENTITY_MISMATCH,
-                    "DMM 作品 ID 与请求番号不匹配",
-                )
-            work = await self.content(cid)
-        else:
-            cid = dmm_cid(request.code)
-            if not cid:
-                raise FetchError(
-                    Status.UNSUPPORTED, "DMM 需要字母数字番号或指定作品 ID"
-                )
-            work = await self.content(cid)
-            if work is None:
-                candidates = await self.search_cids(request)
-                candidates = [value for value in candidates if value != cid]
-                if candidates:
-                    cid = candidates[0]
-                    work = await self.content(cid)
+        cid = dmm_cid(request.code)
+        if not cid:
+            raise FetchError(Status.UNSUPPORTED, "DMM 需要字母数字番号")
+        work = await self.content(cid)
+        if work is None:
+            for candidate in await self.search_cids(request):
+                if candidate == cid:
+                    continue
+                work = await self.content(candidate)
+                if work is not None:
+                    cid = candidate
+                    break
         if work is None:
             return self.missed(request)
         package = work.get("packageImage") or {}

@@ -58,7 +58,7 @@ class Scraper:
             await self.client.__aexit__(*exc)
 
     async def scrape(
-        self, request: ScrapeRequest | str, *, on_result=None
+        self, request: ScrapeRequest | str
     ) -> ScrapeResult:
         request = (
             ScrapeRequest(code=request)
@@ -66,8 +66,6 @@ class Scraper:
             else request.model_copy(deep=True)
         )
         validate_code(request.code)
-        if (request.external_id or request.source_url) and not request.source:
-            raise ValueError("指定作品 ID 或地址时必须选择来源")
         classification = classify(request.code)
 
         async def fetch(source):
@@ -129,8 +127,6 @@ class Scraper:
                     "elapsed_seconds": result.elapsed_seconds,
                 },
             )
-            if on_result is not None:
-                on_result(result)
             return result
 
         route = (
@@ -193,4 +189,4 @@ class Scraper:
         )
         if candidate is None:
             raise ValueError("来源未提供完整封面，无法恢复已裁剪的画面")
-        return await fetch_artwork(self.client, candidate)
+        return (await fetch_artwork(self.client, candidate)).content

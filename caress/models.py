@@ -114,7 +114,6 @@ class Candidate(BaseModel):
     code: str
     url: str
     title: str | None = None
-    external_id: str | None = None
 
 
 class SourceResult(BaseModel):
@@ -133,8 +132,6 @@ class ScrapeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     code: str
     source: SourceId | None = None
-    source_url: str | None = None
-    external_id: str | None = None
 
 
 class ScrapeResult(BaseModel):

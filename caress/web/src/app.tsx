@@ -3,12 +3,13 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useReducer,
   useRef,
   useState,
 } from "react";
 import { Library as LibraryIcon, Settings2 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonLink } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
 import { Empty } from "@/components/ui/empty";
 import {
@@ -62,9 +63,8 @@ type BatchCoordinatorEvent =
   | { type: "SYNCED"; batch: Batch | null }
   | { type: "POLL_FAILED" }
   | { type: "SUBMIT_START" }
-  | { type: "SUBMIT_DONE"; batch?: Batch }
   | { type: "STOP_START" }
-  | { type: "STOP_DONE"; batch?: Batch };
+  | { type: "OPERATION_DONE"; batch?: Batch };
 
 function batchReducer(
   state: BatchCoordinatorState,
@@ -88,24 +88,12 @@ function batchReducer(
     }
     case "SUBMIT_START":
       return { ...state, phase: "submitting" };
-    case "SUBMIT_DONE":
-      return {
-        ...state,
-        phase: "idle",
-        batch: event.batch !== undefined ? event.batch : state.batch,
-        pollFailures: event.batch !== undefined ? 0 : state.pollFailures,
-        offline: event.batch !== undefined ? false : state.offline,
-      };
     case "STOP_START":
       return { ...state, phase: "stopping" };
-    case "STOP_DONE":
-      return {
-        ...state,
-        phase: "idle",
-        batch: event.batch !== undefined ? event.batch : state.batch,
-        pollFailures: event.batch !== undefined ? 0 : state.pollFailures,
-        offline: event.batch !== undefined ? false : state.offline,
-      };
+    case "OPERATION_DONE":
+      return event.batch === undefined
+        ? { ...state, phase: "idle" }
+        : { phase: "idle", batch: event.batch, pollFailures: 0, offline: false };
   }
 }
 
@@ -117,6 +105,7 @@ export function App() {
     pageSize: 100,
   }));
   const [order, setOrder] = useState<WorkNeighbor[]>([]);
+  const returnTo = useRef<{ id: string; top: number | null } | null>(null);
   const [route, setRoute] = useState<Route>(() => parseRoute(location.hash));
   const [boot, setBoot] = useState<BootState>({ kind: "loading" });
   const [batchState, dispatchBatch] = useReducer(batchReducer, {
@@ -125,7 +114,7 @@ export function App() {
     pollFailures: 0,
     offline: false,
   });
-  const stoppingRef = useRef(false);
+  const batchMutation = useRef(false);
   const batchRef = useRef<Batch | null>(null);
   const batchGeneration = useRef(0);
   const [revision, setRevision] = useState(0);
@@ -155,7 +144,7 @@ export function App() {
       const activeRoute = parseRoute(location.hash);
       const detail = activeRoute.kind === "work" ? activeRoute.id : undefined;
       const result = (b: Batch | null) =>
-        b?.items.filter((item) => item.id === detail).at(-1)?.status;
+        b?.items.findLast((item) => item.id === detail)?.status;
       const changed =
         value?.id !== previous?.id || value?.status !== previous?.status ||
         (!!detail && result(value) !== result(previous) &&
@@ -236,17 +225,18 @@ export function App() {
     };
   }, [busy, syncBatch]);
   const start = async (ids: string[], action: Action, source?: Source) => {
-    if (startDisabled) return false;
+    if (startDisabled || batchMutation.current) return false;
+    batchMutation.current = true;
     dispatchBatch({ type: "SUBMIT_START" });
     try {
       if (action === "force") {
         const accepted = await new Promise<boolean>((resolve) => {
-          const value = { resolve };
+          const value = { resolve, count: ids.length };
           confirmationRef.current = value;
           setConfirmation(value);
         });
         if (!accepted) {
-          dispatchBatch({ type: "SUBMIT_DONE" });
+          dispatchBatch({ type: "OPERATION_DONE" });
           return false;
         }
       }
@@ -259,12 +249,14 @@ export function App() {
       });
       batchGeneration.current++;
       batchRef.current = result;
-      dispatchBatch({ type: "SUBMIT_DONE", batch: result });
+      dispatchBatch({ type: "OPERATION_DONE", batch: result });
       if (result.status !== "running") refresh();
       return true;
     } catch (error) {
-      dispatchBatch({ type: "SUBMIT_DONE" });
+      dispatchBatch({ type: "OPERATION_DONE" });
       throw error;
+    } finally {
+      batchMutation.current = false;
     }
   };
   const progress =
@@ -273,24 +265,25 @@ export function App() {
         batch={batch}
         order={order}
         stopping={stopping}
+        submitting={batchState.phase === "submitting"}
         offline={Boolean(busy && batchState.offline)}
         cancel={() =>
           run(async () => {
-            if (stoppingRef.current) return;
-            stoppingRef.current = true;
+            if (batchMutation.current) return;
+            batchMutation.current = true;
             dispatchBatch({ type: "STOP_START" });
             try {
               batchGeneration.current++;
               const result = await api<Batch>("batch/cancel", "POST");
               batchGeneration.current++;
               batchRef.current = result;
-              dispatchBatch({ type: "STOP_DONE", batch: result });
+              dispatchBatch({ type: "OPERATION_DONE", batch: result });
               refresh();
             } catch (error) {
-              dispatchBatch({ type: "STOP_DONE" });
+              dispatchBatch({ type: "OPERATION_DONE" });
               throw error;
             } finally {
-              stoppingRef.current = false;
+              batchMutation.current = false;
             }
           })
         }
@@ -299,34 +292,47 @@ export function App() {
   const tab = route.kind === "settings" ? "settings" : "library";
   const ident = route.kind === "work" ? route.id : undefined;
   const settings = boot.kind === "ready" ? boot.settings : null;
+  const lastRoute = useRef(route.kind);
+  useLayoutEffect(() => {
+    const previous = lastRoute.current;
+    lastRoute.current = route.kind;
+    if (previous === route.kind || route.kind === "work") return;
+    if (route.kind === "library" && returnTo.current && settings?.configured) return;
+    document.getElementById("page-title")?.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }, [route.kind, settings?.configured]);
   return (
     <main className="mx-auto max-w-6xl px-4 py-6 sm:px-8">
       <header className="mb-6 flex min-h-9 items-center justify-between gap-4">
-        <h1 className="text-xl font-medium">
-          {tab === "settings" ? "设置" : ident ? "作品详情" : "作品"}
-        </h1>
+        {ident ? (
+          <span className="text-sm font-medium text-muted-foreground">作品详情</span>
+        ) : (
+          <h1 id="page-title" tabIndex={-1} className="text-2xl font-semibold">
+            {tab === "settings" ? "设置" : "作品"}
+          </h1>
+        )}
         <nav
           aria-label="主导航"
           className="ml-auto inline-flex shrink-0 gap-1 rounded-lg bg-muted p-1"
         >
-          <Button
+          <ButtonLink
             variant="navigation"
             size="navigation"
             aria-current={tab === "library" ? "page" : undefined}
-            onClick={() => navigate("library")}
+            href="#library"
           >
             <LibraryIcon className="size-4" />
             作品
-          </Button>
-          <Button
+          </ButtonLink>
+          <ButtonLink
             variant="navigation"
             size="navigation"
             aria-current={tab === "settings" ? "page" : undefined}
-            onClick={() => navigate("settings")}
+            href="#settings"
           >
             <Settings2 className="size-4" />
             设置
-          </Button>
+          </ButtonLink>
         </nav>
       </header>
       {boot.kind === "failed" ? (
@@ -356,9 +362,10 @@ export function App() {
             </Alert>
           )}
           {!settings ? (
-            <Empty>正在加载…</Empty>
+            <Empty><p role="status">正在加载…</p></Empty>
           ) : (
-            <Suspense fallback={<Empty>正在加载…</Empty>}>
+            <Suspense fallback={<Empty><p role="status">正在加载…</p></Empty>}>
+              {tab === "library" && settings.configured && progress && <div className="mb-4">{progress}</div>}
               {tab === "settings" ? (
                 <Settings
                   initial={settings}
@@ -374,6 +381,7 @@ export function App() {
                   id={ident}
                   order={order}
                   open={(neighbor) => {
+                    returnTo.current = { id: neighbor.id, top: null };
                     setList((s) => ({
                       ...s,
                       page: Math.floor(neighbor.position / s.pageSize) + 1,
@@ -382,12 +390,10 @@ export function App() {
                   }}
                   revision={revision}
                   submitting={startDisabled}
-                  progress={progress}
                   writing={batch?.current.includes(ident) ?? false}
                   start={start}
                   run={run}
                   refresh={refresh}
-                  back={() => navigate("library")}
                   emby={settings.emby.url}
                 />
               ) : (
@@ -397,10 +403,15 @@ export function App() {
                   setState={setList}
                   revision={revision}
                   configured={settings.configured}
+                  batchLimit={settings.batch_limit}
                   batch={batch}
                   start={start}
                   run={run}
-                  open={(id) => navigate(`library/work/${id}`)}
+                  returnTo={returnTo}
+                  open={(id) => {
+                    returnTo.current = { id, top: window.scrollY };
+                    navigate(`library/work/${id}`);
+                  }}
                   refresh={() => run(async () => {
                     let refreshed = false;
                     try {
@@ -409,7 +420,6 @@ export function App() {
                       if (!refreshed) refresh();
                     }
                   })}
-                  progress={progress}
                   submitting={startDisabled}
                 />
               )}

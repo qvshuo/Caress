@@ -1,4 +1,4 @@
-import type { KeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,7 +13,7 @@ export function SearchInput({
 }) {
   return (
     <div className="relative min-w-40 flex-1">
-      <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
+      <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
       <Input
         type="search"
         aria-label="搜索番号或标题"
@@ -103,34 +103,24 @@ export function SelectionCheckbox({
       checked={!!ids.length && count === ids.length}
       indeterminate={count > 0 && count < ids.length}
       onCheckedChange={(checked, { event }) =>
-        onChange(ids, checked === true, event instanceof MouseEvent && event.shiftKey)
+        onChange(ids, checked === true, (event instanceof MouseEvent || event instanceof KeyboardEvent) && event.shiftKey)
       }
     />
   );
 }
 export function rowNavigation(open: () => void) {
   return {
-    tabIndex: 0,
-    className:
-      "cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+    className: "cursor-pointer",
     onClick(event: ReactMouseEvent<HTMLElement>) {
       if (
-        (event.target as HTMLElement).closest(
+        event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+        (event.target as Element).closest(
           "button,a,input,label,[role=checkbox],[role=combobox]",
         ) ||
         window.getSelection()?.toString()
       )
         return;
       open();
-    },
-    onKeyDown(event: KeyboardEvent<HTMLElement>) {
-      if (
-        event.target === event.currentTarget &&
-        ["Enter", " "].includes(event.key)
-      ) {
-        event.preventDefault();
-        open();
-      }
     },
   };
 }

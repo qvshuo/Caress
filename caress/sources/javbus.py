@@ -23,15 +23,11 @@ class JavBus(Source):
     default_url = "https://www.javbus.com"
 
     async def _fetch(self, request: ScrapeRequest) -> SourceResult:
-        url = (
-            self.checked_url(request.source_url)
-            if request.source_url
-            else self.base + "/" + quote(query_code(request.code))
-        )
+        url = self.base + "/" + quote(query_code(request.code))
         try:
             page = await self.client.get(self.id, url, cookies={"dv": "1"})
         except FetchError as exc:
-            if exc.status != Status.NOT_FOUND or request.source_url:
+            if exc.status != Status.NOT_FOUND:
                 raise
             search = await self.client.get(
                 self.id,

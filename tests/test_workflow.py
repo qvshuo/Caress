@@ -122,7 +122,7 @@ async def test_http_204_is_not_proof_of_persistence():
     try:
         with pytest.raises(ValueError, match="不一致|保存验证失败"):
             await client.write_metadata(
-                "1", SourceMetadata(code="ABC-123", title="new"), [], replace=True
+                "1", SourceMetadata(code="ABC-123", title="new"), [], await client.item("1"), replace=True
             )
     finally:
         await client.close()
@@ -134,13 +134,14 @@ async def test_metadata_readback_checks_managed_fields_only():
     current = {**original, "Name": "new", "LockData": True, "LockedFields": ["Name"],
                "ProviderIds": {"caress": "ABC-123"}}
     client = EmbyClient(EmbySettings(url="http://emby"))
-    client.item = AsyncMock(side_effect=[original, current])
+    client.item = AsyncMock(return_value=current)
     client.request = AsyncMock()
     try:
         result, changed = await client.write_metadata(
-            "1", SourceMetadata(code="ABC-123", title="new"), [], replace=True
+            "1", SourceMetadata(code="ABC-123", title="new"), [], original, replace=True
         )
         assert changed and result == current
+        client.item.assert_awaited_once_with("1")
         sent = client.request.await_args.kwargs["json"]
         assert sent["LockData"] is False and sent["LockedFields"] == []
     finally:
@@ -148,10 +149,15 @@ async def test_metadata_readback_checks_managed_fields_only():
 
 
 @pytest.mark.asyncio
-async def test_emby_library_pagination_and_duplicate_items():
+@pytest.mark.parametrize("full", [True, False])
+async def test_emby_library_pagination_and_duplicate_items(full):
     starts = []
 
     def handler(request):
+        assert ("Fields" in request.url.params) is full
+        if not full:
+            assert request.url.params["EnableImages"] == "false"
+            assert request.url.params["EnableUserData"] == "false"
         start = int(request.url.params["StartIndex"])
         starts.append(start)
         rows = [item("1"), item("2")] if start == 0 else [item("3")]
@@ -162,7 +168,7 @@ async def test_emby_library_pagination_and_duplicate_items():
         transport=httpx.MockTransport(handler),
     )
     try:
-        assert [i["Id"] async for i in client.items()] == ["1", "2", "3"]
+        assert [i["Id"] async for i in client.items(full=full)] == ["1", "2", "3"]
         assert starts == [0, 2, 0, 2]
     finally:
         await client.close()
@@ -200,27 +206,38 @@ async def test_translation_key_stays_in_header_and_out_of_logs(caplog):
     assert "example-key" not in caplog.text
 
 
-def test_restart_retains_confirmed_success_and_cleans_interruption(tmp_path):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_restart_retains_confirmed_success_and_cleans_interruption(tmp_path, legacy):
     path = tmp_path / "db.sqlite3"
     runtime = Runtime(path)
     runtime.save_record("s", "1", "identity", "ABC-123", "success")
     runtime.save_record("s", "2", "identity", "ABC-123", "running")
-    runtime.save_batch(
-        {
-            "status": "running",
-            "items": [
-                {"id": "1", "status": "success"},
-                {"id": "2", "status": "running"},
-            ],
-        }
-    )
+    batch = {
+        "status": "running",
+        "current": ["2"],
+        "items": [
+            {"id": "1", "status": "success"},
+            {"id": "2", "status": "running", "writing": True},
+        ],
+    }
+    if legacy:
+        with runtime.connection:
+            runtime.connection.execute("INSERT INTO batch VALUES (1,?)", (json.dumps(batch),))
+    else:
+        runtime.save_batch(batch)
     runtime.close()
     runtime = Runtime(path)
     try:
         assert runtime.record("s", "1", "identity", "ABC-123")["succeeded_at"]
         assert runtime.record("s", "2", "identity", "ABC-123")["status"] == "failed"
-        assert runtime.batch()["items"][0]["status"] == "success"
-        assert runtime.batch()["items"][1]["status"] == "cancelled"
+        recovered = runtime.batch()
+        assert recovered["current"] == []
+        assert recovered["status"] == "interrupted"
+        assert recovered["items"][0]["status"] == "success"
+        assert recovered["items"][1] == {
+            "id": "2", "status": "cancelled", "writing": False,
+            "error": "服务重启，部分内容可能已写入",
+        }
     finally:
         runtime.close()
 
@@ -238,9 +255,9 @@ class FakeClient:
     async def close(self):
         pass
 
-    async def items(self):
+    async def items(self, *, full=True):
         for value in self.movies.values():
-            yield deepcopy(value)
+            yield deepcopy(value) if full else {"Id": value["Id"]}
 
     async def item(self, ident):
         return deepcopy(self.movies[ident])
@@ -275,7 +292,7 @@ class FakeProcessor:
         return SimpleNamespace(source="dmm")
 
     async def prepare_write(self, *args, **kwargs):
-        return []
+        return [], None
 
     async def write(self, client, ident, *args, replace):
         self.writes.append(ident)
@@ -705,11 +722,30 @@ def test_settings_public_format_roundtrips_without_extra_configuration(tmp_path)
         emby={"url": "http://emby", "api_key": "secret", "library_ids": ["lib"]},
     )
     public = safe_settings(settings)
-    assert set(public) == {"configured", "emby", "translation", "routes"}
+    assert set(public) == {"batch_limit", "configured", "emby", "translation", "routes"}
     assert "api_key" not in public["emby"]
     saved = updated_settings(settings, public)
     saved.save()
     assert Settings.load(settings.database) == settings
+
+
+@pytest.mark.parametrize(
+    ("section", "address"),
+    [("emby", "url"), ("translation", "endpoint")],
+)
+def test_settings_inherit_keys_only_for_the_saved_address(section, address):
+    from caress.api import updated_settings
+
+    saved = Settings(**{section: {address: "https://service.invalid", "api_key": "existing"}})
+    same = {section: {address: "https://service.invalid/"}}
+    assert getattr(updated_settings(saved, same), section).api_key == "existing"
+    changed = {address: "https://other.invalid"}
+
+    with pytest.raises(ValueError, match="服务地址已变更"):
+        updated_settings(saved, {section: changed})
+    for key in ("", "replacement"):
+        updated = updated_settings(saved, {section: changed | {"api_key": key}})
+        assert getattr(updated, section).api_key == key
 
 
 @pytest.mark.parametrize(
@@ -862,13 +898,15 @@ async def test_portrait_retry_is_bounded_and_success_is_shared(
         ],
     )
     try:
-        await processor.prepare_write(client, {}, prepared, [], replace=False)
-        await processor.write(client, "1", prepared, [], replace=False)
+        item_dto = {"Id": "1"}
+        _, poster = await processor.prepare_write(client, item_dto, prepared, replace=False)
+        await processor.write(client, "1", prepared, [], item_dto, poster, replace=False)
         assert not processor.people_done
 
         async def write(ident):
-            await processor.prepare_write(client, {}, prepared, [], replace=False)
-            return await processor.write(client, ident, prepared, [], replace=False)
+            item_dto = {"Id": ident}
+            _, poster = await processor.prepare_write(client, item_dto, prepared, replace=False)
+            return await processor.write(client, ident, prepared, [], item_dto, poster, replace=False)
 
         await asyncio.gather(*(write(str(i)) for i in range(2, 8)))
         assert client.upload.await_count == (0 if failure == "fetch" else 2)
@@ -936,7 +974,7 @@ async def test_backdrop_dedup_compares_content_and_preserves_unknown_images():
     with Image.open(BytesIO(red)) as image:
         image.save(encoded, format="PNG", compress_level=0)
     assert encoded.getvalue() != red
-    client.image = AsyncMock(return_value=validate_image(encoded.getvalue()))
+    client.image = AsyncMock(return_value=validate_image(encoded.getvalue(), digest=True))
     client.upload = AsyncMock()
     try:
         signatures = await client.backdrop_signatures("1")
@@ -1296,7 +1334,7 @@ async def test_cancelled_preparation_removes_partial_image_directory(
         started.set()
         await asyncio.Event().wait()
 
-    monkeypatch.setattr("caress.processing.fetch_artwork", fetch)
+    monkeypatch.setattr(processor.scraper.client, "image_bytes", fetch)
     waiter = asyncio.create_task(processor.prepare("ABC-123"))
     try:
         await started.wait()
@@ -1323,7 +1361,7 @@ async def test_image_preparation_errors_name_the_source(preparing, monkeypatch):
     result.results[0].backdrop_errors = ["剧照获取失败"]
     failure = "当前网络地区访问受限"
     monkeypatch.setattr(
-        "caress.processing.fetch_artwork",
+        processor.scraper.client, "image_bytes",
         AsyncMock(side_effect=FetchError(Status.REGION_BLOCKED, failure)),
     )
     prepared = await processor.prepare("ABC-123")
@@ -1347,7 +1385,7 @@ async def test_shared_original_is_downloaded_once_and_primary_is_cropped_only_on
     processor, folder = preparing
     fetch = AsyncMock(return_value=image_bytes())
     crop = Mock(wraps=crop_poster)
-    monkeypatch.setattr("caress.processing.fetch_artwork", fetch)
+    monkeypatch.setattr(processor.scraper.client, "image_bytes", fetch)
     monkeypatch.setattr("caress.processing.crop_poster", crop)
     prepared = await processor.prepare("ABC-123")
     assert processor.scraper.scrape.return_value.warnings[0] in prepared.warnings
@@ -1366,17 +1404,15 @@ async def test_shared_original_is_downloaded_once_and_primary_is_cropped_only_on
         append_backdrop=AsyncMock(return_value=False),
         upload=AsyncMock(),
     )
-    await processor.prepare_write(
-        client, {}, prepared, await client.image_info("A"), replace=False
-    )
-    await processor.write(client, "A", prepared, [], replace=False)
+    item_dto = {"Id": "A"}
+    _, poster = await processor.prepare_write(client, item_dto, prepared, replace=False)
+    await processor.write(client, "A", prepared, [], item_dto, poster, replace=False)
     crop.assert_not_called()
 
     async def write(ident):
-        await processor.prepare_write(
-            client, {}, prepared, await client.image_info(ident), replace=False
-        )
-        return await processor.write(client, ident, prepared, [], replace=False)
+        item_dto = {"Id": ident}
+        _, poster = await processor.prepare_write(client, item_dto, prepared, replace=False)
+        return await processor.write(client, ident, prepared, [], item_dto, poster, replace=False)
 
     await asyncio.gather(*(write(ident) for ident in ["B", "C"]))
     assert crop.call_count == 1
@@ -1417,10 +1453,10 @@ async def test_only_landscape_artwork_is_uploaded_as_backdrop(
         for i, (role, _) in enumerate(candidates)
     ]
 
-    async def fetch(client, candidate):
-        return image_bytes(size=candidates[int(candidate.url.rsplit("/", 1)[1])][1])
+    async def fetch(source, url, referer):
+        return image_bytes(size=candidates[int(url.rsplit("/", 1)[1])][1])
 
-    monkeypatch.setattr("caress.processing.fetch_artwork", fetch)
+    monkeypatch.setattr(processor.scraper.client, "image_bytes", fetch)
     monkeypatch.setattr(
         "caress.processing.crop_poster",
         lambda data: {"content": image_bytes(size=(60, 90))},
@@ -1433,8 +1469,9 @@ async def test_only_landscape_artwork_is_uploaded_as_backdrop(
         append_backdrop=AsyncMock(return_value=True),
         upload=AsyncMock(),
     )
-    await processor.prepare_write(client, {}, prepared, [], replace=False)
-    await processor.write(client, "1", prepared, [], replace=False)
+    item_dto = {"Id": "1"}
+    _, poster = await processor.prepare_write(client, item_dto, prepared, replace=False)
+    await processor.write(client, "1", prepared, [], item_dto, poster, replace=False)
     assert bool(client.upload.await_count) == expected_primary
     assert [
         Image.open(BytesIO(call.args[1])).size
@@ -1456,7 +1493,9 @@ async def test_backdrop_orientation_uses_exif(preparing, monkeypatch, size, back
     exif = Image.Exif()
     exif[274] = 6
     Image.new("RGB", size, "red").save(output, format="JPEG", exif=exif)
-    monkeypatch.setattr("caress.processing.fetch_artwork", AsyncMock(return_value=output.getvalue()))
+    monkeypatch.setattr(
+        processor.scraper.client, "image_bytes", AsyncMock(return_value=output.getvalue())
+    )
     prepared = await processor.prepare("ABC-123")
     assert any(kind == "Primary" for kind, _ in prepared.images)
     assert any(kind == "Backdrop" for kind, _ in prepared.images) is backdrop
@@ -1504,15 +1543,8 @@ async def test_running_batch_accepts_deduplicated_jobs_with_independent_options(
 ):
     entered = asyncio.Event()
     FakeProcessor.block = asyncio.Event()
-    prepared, written, scans = [], [], []
+    prepared, written = [], []
     original_prepare, original_write = FakeProcessor.prepare, FakeProcessor.write
-    original_items = FakeClient.items
-
-    async def items(self):
-        scans.append(True)
-        async for movie in original_items(self):
-            yield movie
-
     async def prepare(self, code, source):
         prepared.append(source)
         entered.set()
@@ -1524,7 +1556,8 @@ async def test_running_batch_accepts_deduplicated_jobs_with_independent_options(
 
     monkeypatch.setattr(FakeProcessor, "prepare", prepare)
     monkeypatch.setattr(FakeProcessor, "write", write)
-    monkeypatch.setattr(FakeClient, "items", items)
+    scans = AsyncMock()
+    monkeypatch.setattr(FakeClient, "items", scans)
     runner = fake_batch.batches
     first = runner.start(["1"], "scrape", None)
     await asyncio.wait_for(entered.wait(), 2)
@@ -1544,11 +1577,11 @@ async def test_running_batch_accepts_deduplicated_jobs_with_independent_options(
         await runner.task
         assert prepared == [None, "javdb"]
         assert written == [("1", False), (queued_id, True)]
-        assert len(scans) == 1
         assert all(
             row["status"] == "success" for row in fake_batch.runtime.batch()["items"]
         )
         assert fake_batch.runtime.batch()["status"] == "finished"
+    scans.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1860,7 +1893,7 @@ async def test_source_gallery_failure_preserves_backdrops_during_rebuild(
         results=[result],
     )
     monkeypatch.setattr(
-        "caress.processing.fetch_artwork", AsyncMock(return_value=image_bytes())
+        processor.scraper.client, "image_bytes", AsyncMock(return_value=image_bytes())
     )
     prepared = await processor.prepare("010115_001")
     client = SimpleNamespace(
@@ -1869,8 +1902,11 @@ async def test_source_gallery_failure_preserves_backdrops_during_rebuild(
         replace_backdrops=AsyncMock(),
         upload=AsyncMock(),
     )
-    await processor.prepare_write(client, {}, prepared, [], replace=True)
-    warnings, changed, retry_backdrops = await processor.write(client, "1", prepared, [], replace=True)
+    item_dto = {"Id": "1"}
+    _, poster = await processor.prepare_write(client, item_dto, prepared, replace=True)
+    warnings, changed, retry_backdrops = await processor.write(
+        client, "1", prepared, [], item_dto, poster, replace=True
+    )
     assert changed and retry_backdrops and "剧照" in str(warnings)
     client.replace_backdrops.assert_not_awaited()
     client.upload.assert_awaited_once()
@@ -1920,6 +1956,30 @@ async def test_crop_apply_rejects_session_invalidated_while_waiting_for_item_loc
     lock.release()
     with pytest.raises(ValueError, match="裁剪已过期"):
         await task
+    client.upload.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_crop_rechecks_session_after_encoding(crop_service, monkeypatch):
+    service, client, _ = crop_service
+    crop = await service.crop_source("1")
+    client.upload = AsyncMock()
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def encode(*args):
+        entered.set()
+        await finish.wait()
+        return {"content": b"encoded poster"}
+
+    monkeypatch.setattr("caress.service.asyncio.to_thread", encode)
+    saving = asyncio.create_task(service.crop_apply("1", crop["token"], crop["box"]))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        await service.configure(service.settings.model_copy(deep=True))
+    finally:
+        finish.set()
+    with pytest.raises(ValueError, match="裁剪已过期"):
+        await saving
     client.upload.assert_not_awaited()
 
 

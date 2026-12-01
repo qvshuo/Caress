@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 const settings = {
+  batch_limit: 5000,
   configured: true,
   emby: { url: "http://emby:8096", has_api_key: true, library_ids: ["lib"] },
   translation: {
@@ -51,7 +52,7 @@ test.beforeEach(async ({ page }) => {
 test("only works and settings; live detail is read-only", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("navigation")).toContainText("作品");
-  await expect(page.getByRole("navigation").getByRole("button")).toHaveCount(2);
+  await expect(page.getByRole("navigation").getByRole("link")).toHaveCount(2);
   await page.getByRole("row", { name: "查看 ABC-123" }).click();
   await expect(
     page.getByRole("heading", { name: "Emby 当前标题" }),
@@ -83,7 +84,7 @@ test("unconfigured library shows only the setup prompt", async ({ page }) => {
     return route.fulfill({ status: 400, json: { detail: "请先配置 Emby 地址和 API Key" } });
   });
   await page.goto("/");
-  await page.getByRole("navigation").getByRole("button", { name: "作品" }).click();
+  await page.getByRole("navigation").getByRole("link", { name: "作品" }).click();
   await expect(page.getByText("请先连接 Emby 并选择媒体库")).toBeVisible();
   await expect(page.getByText("请先配置 Emby 地址和 API Key")).toHaveCount(0);
   await expect(page.getByText("没有符合条件的作品")).toHaveCount(0);
@@ -108,17 +109,17 @@ test("library clears stale works when configuration changes and reloads after se
   });
   await page.goto("/");
   await expect(page.getByRole("row", { name: "查看 ABC-123" })).toBeVisible();
-  await page.getByRole("navigation").getByRole("button", { name: "设置" }).click();
+  await page.getByRole("navigation").getByRole("link", { name: "设置" }).click();
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await expect(page.getByText("已保存")).toBeVisible();
-  await page.getByRole("navigation").getByRole("button", { name: "作品" }).click();
+  await page.getByRole("navigation").getByRole("link", { name: "作品" }).click();
   await expect(page.getByText("请先连接 Emby 并选择媒体库")).toBeVisible();
   await expect(page.getByText("Emby 当前标题")).toHaveCount(0);
   const before = workRequests;
-  await page.getByRole("navigation").getByRole("button", { name: "设置" }).click();
+  await page.getByRole("navigation").getByRole("link", { name: "设置" }).click();
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await expect(page.getByText("已保存")).toBeVisible();
-  await page.getByRole("navigation").getByRole("button", { name: "作品" }).click();
+  await page.getByRole("navigation").getByRole("link", { name: "作品" }).click();
   await expect(page.getByRole("row", { name: "查看 ABC-123" })).toBeVisible();
   expect(workRequests).toBeGreaterThan(before);
 });
@@ -133,9 +134,7 @@ test("settings use comma-separated routes without operational knobs", async ({
     } else await route.fulfill({ json: settings });
   });
   await page.goto("/#settings");
-  await expect(page.getByLabel("API Key", { exact: true }).first()).toHaveValue(
-    "********",
-  );
+  await expect(page.getByLabel("API Key", { exact: true }).first()).toHaveValue("");
   const order = await page.locator("legend").allTextContents();
   expect(order.slice(0, 3)).toEqual(["Emby", "翻译", "来源优先级"]);
   await expect(page.getByText("JavDB Cookie")).toHaveCount(0);
@@ -221,7 +220,7 @@ test("page controls support direct jumps and preserve position after detail", as
   ).toBeVisible();
   expect(requests.at(-1)!.searchParams.get("offset")).toBe("200");
   await page.getByRole("row", { name: "查看 ABC-123" }).click();
-  await page.getByRole("button", { name: "返回", exact: true }).click();
+  await page.getByRole("link", { name: "返回", exact: true }).click();
   await expect(
     page.getByRole("combobox", { name: "页码", exact: true }),
   ).toContainText("3 / 3");
@@ -298,6 +297,16 @@ test("crop drags at 2:3 and saves Primary without starting a scrape", async ({
   await page.mouse.up();
   await expect.poll(() => previews).toBeGreaterThan(1);
   expect(sourceReads).toBe(1);
+  await page.setViewportSize({ width: 568, height: 320 });
+  await expect.poll(async () => (await dialog.locator('[data-slot="crop-stage"]').boundingBox())?.height).toBeGreaterThanOrEqual(112);
+  const landscapeDialog = (await dialog.boundingBox())!;
+  const landscapeSave = (await dialog.getByRole("button", { name: "保存", exact: true }).boundingBox())!;
+  expect(landscapeSave.y + landscapeSave.height).toBeLessThanOrEqual(landscapeDialog.y + landscapeDialog.height);
+  await dialog.getByText("精确调整", { exact: true }).click();
+  const afterDrag = previews;
+  await dialog.getByRole("button", { name: "向右移动" }).click();
+  await expect.poll(() => previews).toBeGreaterThan(afterDrag);
+  await dialog.getByText("精确调整", { exact: true }).click();
   await page.setViewportSize({ width: 375, height: 812 });
   const frame = await dialog.boundingBox();
   expect(frame!.x + frame!.width).toBeLessThanOrEqual(375);
@@ -361,7 +370,11 @@ test("processed work status is shared by list, filter and detail", async ({ page
 test("works remain usable at mobile width", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/");
-  await expect(page.getByRole("row", { name: "查看 ABC-123" })).toBeVisible();
+  const row = page.getByRole("row", { name: "查看 ABC-123" });
+  await expect(row).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "状态" })).toHaveCount(1);
+  const state = await row.getByText("已处理").boundingBox();
+  expect(state!.x + state!.width).toBeLessThanOrEqual(375);
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth,
@@ -371,6 +384,17 @@ test("works remain usable at mobile width", async ({ page }) => {
   await expect(
     page.getByRole("searchbox", { name: "搜索番号或标题" }),
   ).toBeVisible();
+});
+
+test("work links move focus to detail and restore the originating link", async ({ page }) => {
+  await page.goto("/");
+  const link = page.getByRole("link", { name: "Emby 当前标题", exact: true });
+  await expect(link).toHaveAttribute("href", "#library/work/1");
+  await link.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Emby 当前标题", level: 1 })).toBeFocused();
+  await page.getByRole("link", { name: "返回", exact: true }).click();
+  await expect(link).toBeFocused();
 });
 
 test("settings align with works and configured secrets never submit the mask", async ({
@@ -389,16 +413,16 @@ test("settings align with works and configured secrets never submit the mask", a
   const table = await page.locator("[data-slot=table-container]").boundingBox();
   await page
     .getByRole("navigation")
-    .getByRole("button", { name: "设置" })
+    .getByRole("link", { name: "设置" })
     .click();
   const key = page.getByLabel("API Key", { exact: true }).first();
-  await expect(key).toHaveValue("********");
+  await expect(key).toHaveValue("");
+  await expect(key).toHaveAttribute("placeholder", "已保存，输入新密钥可替换");
   await key.focus();
   await expect(key).toHaveValue("");
-  await page.getByLabel("模型", { exact: true }).focus();
-  await expect(key).toHaveValue("********");
   const form = await page.locator("form").boundingBox();
-  expect(Math.abs(form!.width - table!.width)).toBeLessThan(3);
+  expect(Math.abs(form!.x - table!.x)).toBeLessThan(2);
+  expect(form!.width).toBeLessThan(table!.width);
   await expect(page.locator("legend")).toHaveText([
     "Emby",
     "翻译",
@@ -408,6 +432,7 @@ test("settings align with works and configured secrets never submit the mask", a
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await expect.poll(() => body).toBeDefined();
   expect(Object.keys(body!).sort()).toEqual([
+    "batch_limit",
     "configured",
     "emby",
     "routes",
@@ -484,7 +509,7 @@ test("detail next and previous follow current list and return has no icon", asyn
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "上一部" })).toBeDisabled();
   await expect(
-    page.getByRole("button", { name: "返回", exact: true }).locator("svg"),
+    page.getByRole("link", { name: "返回", exact: true }).locator("svg"),
   ).toHaveCount(0);
   await page.getByRole("button", { name: "下一部" }).click();
   await expect(
@@ -694,6 +719,57 @@ test("running batch exposes progress and cancellation", async ({ page }) => {
     page.getByRole("button", { name: "取消", exact: true }),
   ).toHaveCount(0);
   expect(cancelled).toBe(true);
+});
+
+test("an in-flight submission blocks cancellation until its response", async ({ page }) => {
+  const running = {
+    id: "batch",
+    status: "running",
+    current: ["1"],
+    items: [{ id: "1", status: "running", action: "scrape" }],
+  };
+  let release!: () => void;
+  let received!: () => void;
+  const response = new Promise<void>((resolve) => { release = resolve; });
+  const submitted = new Promise<void>((resolve) => { received = resolve; });
+  await page.route("**/api/batch", async (route) => {
+    if (route.request().method() === "POST") {
+      received();
+      await response;
+    }
+    await route.fulfill({ json: running });
+  });
+
+  await page.goto("/#library/work/1");
+  const cancel = page.getByRole("button", { name: "取消", exact: true });
+  await expect(cancel).toBeEnabled();
+  await page.getByRole("button", { name: "开始处理" }).click();
+  await submitted;
+  try {
+    await expect(cancel).toBeDisabled();
+  } finally {
+    release();
+  }
+  await expect(cancel).toBeEnabled();
+});
+
+test("batch selection follows the server's item limit", async ({ page }) => {
+  await page.route("**/api/settings", (route) =>
+    route.fulfill({ json: { ...settings, batch_limit: 1 } }),
+  );
+  await page.route("**/api/works?**", (route) =>
+    route.fulfill({
+      json: { items: [work, { ...work, id: "2", code: "ABC-124" }], total: 2 },
+    }),
+  );
+
+  await page.goto("/");
+  await page.getByRole("checkbox", { name: "选择本页" }).click();
+  await expect(page.getByText("每次最多处理 1 部作品，请减少选择。")).toBeVisible();
+  const submit = page.getByRole("button", { name: "开始处理" });
+  await expect(submit).toBeDisabled();
+  await page.getByRole("checkbox", { name: "选择 ABC-124", exact: true }).click();
+  await expect(submit).toBeEnabled();
 });
 
 test("progress reports repeated polling failures and recovers", async ({ page }) => {
@@ -923,7 +999,7 @@ test("image retry bypasses failed cache and a new URL starts cleanly", async ({
   ).toBe(true);
   await page.keyboard.press("Escape");
   tag = "new";
-  await page.getByRole("button", { name: "返回", exact: true }).click();
+  await page.getByRole("link", { name: "返回", exact: true }).click();
   await page.getByRole("row", { name: "查看 ABC-123" }).click();
   await expect(
     page.getByRole("img", { name: "封面", exact: true }),
@@ -971,7 +1047,7 @@ test("work count hierarchy and invalid source order", async ({ page }) => {
   );
   await page
     .getByRole("navigation")
-    .getByRole("button", { name: "设置" })
+    .getByRole("link", { name: "设置" })
     .click();
   let saves = 0;
   await page.route("**/api/settings", (route) => {

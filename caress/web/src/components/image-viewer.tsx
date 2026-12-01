@@ -111,7 +111,7 @@ export function ImageViewer({
           role="group"
           aria-label="图片浏览"
           tabIndex={-1}
-          className="grid min-h-0 grid-cols-[36px_minmax(0,1fr)_36px] items-center gap-2 outline-none sm:gap-4"
+          className="viewer-layout grid min-h-0 items-center gap-2 outline-none sm:gap-4"
           onTouchStart={(event) => {
             if (
               event.touches.length !== 1 ||
@@ -162,14 +162,14 @@ export function ImageViewer({
             size="icon"
             variant="ghost"
             className="text-neutral-100 hover:bg-white/10 hover:text-white dark:hover:bg-white/10"
-            data-image-navigation=""
+            data-image-navigation="previous"
             aria-label="上一张"
             disabled={images.length < 2}
             onClick={() => move(-1)}
           >
             <ArrowLeft />
           </Button>
-          <div className="flex h-full min-h-0 items-center justify-center">
+          <div className="viewer-image flex h-full min-h-0 items-center justify-center">
             <ArtworkImage
               retryable
               key={image.src}
@@ -182,7 +182,7 @@ export function ImageViewer({
             size="icon"
             variant="ghost"
             className="text-neutral-100 hover:bg-white/10 hover:text-white dark:hover:bg-white/10"
-            data-image-navigation=""
+            data-image-navigation="next"
             aria-label="下一张"
             disabled={images.length < 2}
             onClick={() => move(1)}

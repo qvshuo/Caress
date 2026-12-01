@@ -23,6 +23,7 @@ from scrapling.engines.toolbelt.custom import Response
 from scrapling.fetchers import FetcherSession
 from scrapling.parser import Selector
 
+from .images import MAX_IMAGE_BYTES, placeholder_url
 from .logging import report_progress
 from .models import SourceId, Status
 
@@ -211,6 +212,7 @@ class WebClient:
         self._solver_limit = asyncio.Semaphore(1)
         self._solver_sessions: dict[tuple[SourceId, str], str] = {}
         self._control: httpx.AsyncClient | None = None
+        self._artwork: httpx.AsyncClient | None = None
 
     def share_limits(self):
         loop = asyncio.get_running_loop()
@@ -296,6 +298,9 @@ class WebClient:
                 trust_env=False,
             )
         )
+        self._artwork = await self._stack.enter_async_context(
+            httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS, trust_env=False)
+        )
         return self
 
     async def __aexit__(self, *exc: Any) -> None:
@@ -312,6 +317,7 @@ class WebClient:
                         pass
         finally:
             await self._stack.__aexit__(*exc)
+            self._artwork = None
             self._sessions.clear()
             self._solver_sessions.clear()
 
@@ -387,10 +393,73 @@ class WebClient:
         )
 
     async def image_bytes(self, source: SourceId, url: str, referer: str) -> bytes:
-        page = await self._request(
-            source, url, "GET", headers={"Referer": referer}, binary=True
-        )
-        return page.body
+        self.share_limits()
+        for attempt in range(NETWORK_RETRIES + 1):
+            try:
+                return await self._stream_image(source, url, referer)
+            except httpx.InvalidURL as exc:
+                raise FetchError(Status.UNSUPPORTED, "图片来源地址无效") from exc
+            except (httpx.RequestError, TimeoutError) as exc:
+                if attempt == NETWORK_RETRIES:
+                    raise FetchError(
+                        Status.NETWORK_ERROR, f"图片连接失败（{type(exc).__name__}）"
+                    ) from exc
+            except FetchError as exc:
+                if attempt == NETWORK_RETRIES or not exc.page or exc.page.status < 500:
+                    raise
+            await asyncio.sleep(RETRY_DELAY_SECONDS)
+        raise AssertionError("unreachable")
+
+    async def _stream_image(self, source: SourceId, url: str, referer: str) -> bytes:
+        if self._artwork is None:
+            raise RuntimeError("Artwork client is not open")
+        for _ in range(10):
+            parsed = urlparse(url)
+            if (
+                parsed.scheme != "https"
+                or not parsed.hostname
+                or parsed.username
+                or parsed.password
+            ):
+                raise FetchError(Status.UNSUPPORTED, "图片来源地址必须使用 HTTPS")
+            if placeholder_url(source, url):
+                raise FetchError(Status.NOT_FOUND, "来源返回的是占位图片")
+            host_lock = self._host_locks.setdefault(parsed.hostname, asyncio.Lock())
+            async with host_lock:
+                await self._throttle(source, parsed.hostname, binary=True)
+                async with self._limit, asyncio.timeout(REQUEST_TIMEOUT_SECONDS):
+                    async with self._artwork.stream(
+                        "GET", url, headers={"Referer": referer}, follow_redirects=False
+                    ) as response:
+                        if response.next_request is not None:
+                            url = str(response.next_request.url)
+                            continue
+                        report_progress(
+                            "response", source=source,
+                            message=f"Image HTTP {response.status_code}",
+                        )
+                        body = bytearray()
+                        async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
+                            if len(body) + len(chunk) > MAX_IMAGE_BYTES:
+                                raise ValueError("图片超过 32 MiB")
+                            body.extend(chunk)
+                        data = bytes(body)
+                        content_type = response.headers.get("content-type", "").lower()
+                        if response.is_error or content_type.startswith("text/html"):
+                            page = Page(url, response.status_code, data, "httpx")
+                            if is_cloudflare(page):
+                                raise FetchError(Status.BLOCKED, "图片来源要求验证", page)
+                            issue = response_issue(page)
+                            if response.status_code == 429:
+                                raise FetchError(
+                                    Status.RATE_LIMITED,
+                                    issue[1] if issue else "来源请求过于频繁",
+                                    page,
+                                )
+                            if issue:
+                                raise FetchError(*issue, page)
+                        return data
+        raise FetchError(Status.NETWORK_ERROR, "图片来源重定向次数过多")
 
     async def _request(
         self, source: SourceId, url: str, method: str, **kwargs: Any
@@ -398,8 +467,7 @@ class WebClient:
         try:
             return await self._fetch(source, url, method, **kwargs)
         except FetchError as exc:
-            if not kwargs.get("binary", False):
-                self.record_outcome(self.cooldown_key(source, url), exc.status)
+            self.record_outcome(self.cooldown_key(source, url), exc.status)
             raise
 
     async def _fetch(
@@ -413,7 +481,6 @@ class WebClient:
         cookies: dict[str, str] | None = None,
         rendered: bool = False,
         wait_seconds: int = 0,
-        binary: bool = False,
     ) -> Page:
         self.share_limits()
         parsed = urlparse(url)
@@ -425,24 +492,21 @@ class WebClient:
         ):
             raise FetchError(Status.UNSUPPORTED, "来源地址必须使用 HTTPS")
         cooldown_key = self.cooldown_key(source, url)
-        if not binary:
-            self.check_cooldown(cooldown_key)
+        self.check_cooldown(cooldown_key)
         host_lock = self._host_locks.setdefault(parsed.hostname, asyncio.Lock())
-        combined_cookies = {} if binary else (cookies or {})
+        combined_cookies = cookies or {}
         source_lock = self._source_locks.setdefault(source, asyncio.Lock())
         async with AsyncExitStack() as locks:
-            if not binary:
-                await locks.enter_async_context(source_lock)
-                self.check_cooldown(cooldown_key)
-                scope = self._work_scope.get()
-                if scope is None or self._paced_work.get(source) is not scope:
-                    await self._throttle(source, parsed.hostname)
-                    self._paced_work[source] = scope
+            await locks.enter_async_context(source_lock)
+            self.check_cooldown(cooldown_key)
+            scope = self._work_scope.get()
+            if scope is None or self._paced_work.get(source) is not scope:
+                await self._throttle(source, parsed.hostname)
+                self._paced_work[source] = scope
             await locks.enter_async_context(host_lock)
             await locks.enter_async_context(self._limit)
             if (
                 method == "GET"
-                and not binary
                 and (rendered or (source, parsed.netloc) in self._solver_sessions)
             ):
                 return await self._render(
@@ -450,12 +514,10 @@ class WebClient:
                 )
             session = await self._session(source, url)
             for attempt in range(NETWORK_RETRIES + 1):
-                if binary:
-                    await self._throttle(source, parsed.hostname, True)
                 report_progress(
                     "request",
                     source=source,
-                    message=f"{'Image' if binary else method} {parsed.netloc}{parsed.path}",
+                    message=f"{method} {parsed.netloc}{parsed.path}",
                 )
                 try:
                     kwargs = {
@@ -486,12 +548,6 @@ class WebClient:
                     "response", source=source, message=f"HTTP {page.status}"
                 )
                 if is_cloudflare(page):
-                    if binary:
-                        raise FetchError(
-                            Status.BLOCKED,
-                            "图片来源要求验证",
-                            page,
-                        )
                     if method == "GET":
                         return await self._render(
                             source, url, combined_cookies, wait_seconds=wait_seconds
@@ -512,10 +568,9 @@ class WebClient:
                         )
                     except ValueError, TypeError, OverflowError:
                         seconds = 900
-                    if not binary:
-                        self.cool_down(
-                            cooldown_key, max(1, min(seconds, 86400)), "rate_limited"
-                        )
+                    self.cool_down(
+                        cooldown_key, max(1, min(seconds, 86400)), "rate_limited"
+                    )
                     issue = response_issue(page)
                     raise FetchError(Status.RATE_LIMITED, issue[1] if issue else "来源请求过于频繁，已暂停", page)
                 if page.status >= 500:
@@ -529,11 +584,6 @@ class WebClient:
                         delay = 1 if seconds <= 1 else ((seconds + 4) // 5) * 5
                         await asyncio.sleep(delay)
                         continue
-                if binary:
-                    from .images import placeholder_url
-
-                    if placeholder_url(source, page.url):
-                        raise FetchError(Status.NOT_FOUND, "来源返回的是占位图片", page)
                 if issue := response_issue(page):
                     raise FetchError(*issue, page)
                 return page

@@ -10,7 +10,7 @@ import httpx
 from .emby import EmbyClient
 from .http import FetchError
 from .images import crop_poster, crop_source_image
-from .library import identify, project
+from .library import identify, project, sort_works
 from .runtime import Runtime
 from .scraper import Scraper
 from .tasks import BatchRunner
@@ -106,10 +106,15 @@ class Service:
             if self.works_snapshot is not None:
                 return self.works_snapshot
             async with self.emby(settings) as client:
-                rows = [
-                    project(item, self.runtime, client.server)
-                    async for item in client.items()
-                ]
+                rows = []
+                records = None
+                async for item in client.items():
+                    if records is None:
+                        records = self.runtime.records(client.server)
+                    rows.append(
+                        project(item, self.runtime, client.server, records=records)
+                    )
+            rows = sort_works(rows)
             if settings is self.settings:
                 self.works_snapshot = rows
             return rows
@@ -225,14 +230,15 @@ class Service:
         session = self.crop_session(ident, token)
         async with self.item_lock(session.server, ident):
             session = self.crop_session(ident, token)
-            async with self.emby() as client:
-                item = await self.scoped_item(client, ident)
-                _, identity, _ = identify(item)
-                if client.server != session.server or identity != session.identity:
-                    raise ValueError("Emby 作品已变化，请重新打开裁剪窗口")
-                data = (await asyncio.to_thread(crop_poster, session.data, box))[
-                    "content"
-                ]
-                await client.upload(ident, "Primary", data)
-                self.crop_close(ident, token)
+            data = (await asyncio.to_thread(crop_poster, session.data, box))["content"]
+            async with self.writer_lock:
+                self.crop_session(ident, token)
+                async with self.emby() as client:
+                    item = await self.scoped_item(client, ident)
+                    _, identity, _ = identify(item)
+                    if client.server != session.server or identity != session.identity:
+                        raise ValueError("Emby 作品已变化，请重新打开裁剪窗口")
+                    self.crop_session(ident, token)
+                    await client.upload(ident, "Primary", data)
+                    self.crop_close(ident, token)
         return {"success": True}

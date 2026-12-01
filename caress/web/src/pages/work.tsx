@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useReducer, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -6,7 +6,7 @@ import {
   Film,
   UserRound,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonLink } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
 import { Empty } from "@/components/ui/empty";
 import { Status } from "@/components/status";
@@ -57,12 +57,10 @@ export default function Work({
   open,
   revision,
   submitting,
-  progress,
   writing,
   start,
   run,
   refresh,
-  back,
   emby,
 }: {
   id: string;
@@ -70,12 +68,10 @@ export default function Work({
   open: (neighbor: WorkNeighbor) => void;
   revision: number;
   submitting: boolean;
-  progress: ReactNode;
   writing: boolean;
   start: (ids: string[], action: Action, source?: Source) => Promise<boolean>;
   run: (fn: () => Promise<unknown>) => void;
   refresh: () => void;
-  back: () => void;
   emby: string;
 }) {
   const [load, dispatchLoad] = useReducer(workLoadReducer, { kind: "loading" });
@@ -98,6 +94,14 @@ export default function Work({
     return () => abort.abort();
   }, [id, revision]);
   const work = load.kind === "ready" ? load.work : null;
+  const title = useRef<HTMLHeadingElement>(null);
+  const loaded = load.kind !== "loading";
+  useLayoutEffect(() => {
+    if (!loaded) return;
+    title.current?.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }, [loaded]);
+  const [coverSaved, setCoverSaved] = useState(false);
   const position = order.findIndex((row) => row.id === id);
   const previous = position > 0 ? order[position - 1] : null,
     next = position >= 0 ? order[position + 1] || null : null;
@@ -119,11 +123,13 @@ export default function Work({
       <div className="space-y-4">
         <div
           aria-label="作品切换"
-          className="grid grid-cols-[1fr_auto_1fr] items-center gap-2"
+          className="flex flex-wrap items-center gap-2"
         >
+          <ButtonLink variant="ghost" href="#library" className="mr-auto">
+            返回
+          </ButtonLink>
           <Button
             variant="ghost"
-            className="justify-self-start"
             disabled={!previous}
             title={previous?.label}
             onClick={() => {
@@ -133,12 +139,8 @@ export default function Work({
             <ArrowLeft className="size-4" />
             上一部
           </Button>
-          <Button variant="ghost" onClick={back}>
-            返回
-          </Button>
           <Button
             variant="ghost"
-            className="justify-self-end"
             disabled={!next}
             title={next?.label}
             onClick={() => {
@@ -149,17 +151,19 @@ export default function Work({
             <ArrowRight className="size-4" />
           </Button>
         </div>
-        {progress}
       </div>
       {load.kind === "error" ? (
-        <Alert role="alert">
-          <p>{load.error}</p>
-          <Button variant="outline" onClick={refresh}>
-            重新加载
-          </Button>
-        </Alert>
+        <div className="space-y-3">
+          <h1 ref={title} tabIndex={-1} className="text-2xl font-semibold">无法读取作品</h1>
+          <Alert role="alert">
+            <p>{load.error}</p>
+            <Button variant="outline" onClick={refresh}>
+              重新加载
+            </Button>
+          </Alert>
+        </div>
       ) : load.kind === "loading" || !work ? (
-        <Empty>正在加载…</Empty>
+        <Empty><p role="status">正在读取作品…</p></Empty>
       ) : (
         <>
           {load.refreshError && (
@@ -170,52 +174,25 @@ export default function Work({
               </Button>
             </Alert>
           )}
-          <div className="grid grid-cols-1 gap-6 sm:grid-cols-[200px_minmax(0,1fr)]">
-            <div>
-              {work.poster ? (
-                <button
-                  type="button"
-                  aria-label="查看封面"
-                  className="block w-full max-w-40 rounded-lg sm:max-w-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() => setViewer({ images, index: 0 })}
-                >
-                  <ArtworkImage
-                    key={work.poster}
-                    src={work.poster}
-                    alt="封面"
-                    className="w-full rounded-lg"
-                  />
-                </button>
-              ) : (
-                <div className="flex aspect-[2/3] w-40 sm:w-full items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                  <Film className="size-10" aria-label="暂无封面" />
-                </div>
-              )}
-              <Button
-                className="mt-3"
-                variant="outline"
-                disabled={writing || work.status === "unsupported"}
-                onClick={() => setCrop(true)}
-              >
-                裁剪封面
-              </Button>
-            </div>
-            <div className="space-y-4">
+          <div className="work-overview grid gap-x-6 gap-y-4">
+            <div className="work-identity space-y-2">
               <div className="flex flex-wrap items-center gap-3">
                 <span className="text-sm text-muted-foreground">
                   {work.code || "无法识别番号"}
                 </span>
                 <Status status={writing ? "running" : work.status} />
               </div>
-              <h2 className="wrap-anywhere text-xl font-medium">
+              <h1 ref={title} tabIndex={-1} className="wrap-anywhere text-2xl font-semibold">
                 {work.title}
-              </h2>
+              </h1>
               <p className="wrap-anywhere text-sm text-muted-foreground">
                 原始标题：{work.original_title || empty}
               </p>
               {!writing && !load.refreshError && work.error && (
                 <Alert role="alert">{work.error}</Alert>
               )}
+            </div>
+            <div className="work-actions space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 {work.status !== "unsupported" && (
                   <Select
@@ -256,6 +233,40 @@ export default function Work({
                 在 Emby 中打开
                 <ExternalLink className="size-3.5" />
               </a>
+              <p role="status" className={coverSaved ? "text-sm text-muted-foreground" : "sr-only"}>
+                {coverSaved ? "封面已保存" : ""}
+              </p>
+            </div>
+            <div className="work-poster w-full max-w-40 sm:max-w-none">
+              {work.poster ? (
+                <button
+                  type="button"
+                  aria-label="查看封面"
+                  className="block w-full max-w-40 rounded-lg sm:max-w-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => setViewer({ images, index: 0 })}
+                >
+                  <ArtworkImage
+                    key={work.poster}
+                    src={work.poster}
+                    alt="封面"
+                    className="aspect-[2/3] w-full rounded-lg bg-muted object-contain"
+                  />
+                </button>
+              ) : (
+                <div className="flex aspect-[2/3] w-full items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                  <Film className="size-10" aria-label="暂无封面" />
+                </div>
+              )}
+              <Button
+                className="mt-3"
+                variant="outline"
+                disabled={writing || work.status === "unsupported"}
+                onClick={() => { setCoverSaved(false); setCrop(true); }}
+              >
+                裁剪封面
+              </Button>
+            </div>
+            <div className="work-metadata">
               <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm [&>dd]:wrap-anywhere">
                 <dt className="text-muted-foreground">发行日期</dt>
                 <dd>{work.release_date?.slice(0, 10) || work.year || empty}</dd>
@@ -270,7 +281,7 @@ export default function Work({
           </div>
           <section>
             <h2 className="mb-3 font-medium">简介</h2>
-            <p className="whitespace-pre-wrap text-sm leading-6">
+            <p className="max-w-[44em] whitespace-pre-wrap text-sm leading-6">
               {work.plot || empty}
             </p>
           </section>
@@ -376,13 +387,14 @@ export default function Work({
         />
       )}
       {crop && (
-        <Suspense fallback={<Empty>正在加载…</Empty>}>
+        <Suspense fallback={<Empty><p role="status">正在加载…</p></Empty>}>
           <CropEditor
             id={id}
             busy={writing}
             close={() => setCrop(false)}
             applied={() => {
               setCrop(false);
+              setCoverSaved(true);
               refresh();
             }}
           />

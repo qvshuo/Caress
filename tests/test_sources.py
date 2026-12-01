@@ -221,28 +221,56 @@ async def test_pacing_is_shared_between_clients_but_not_within_one_work(monkeypa
 
 @pytest.mark.asyncio
 async def test_images_share_one_second_budget_by_hostname_across_ports(monkeypatch):
-    from types import SimpleNamespace
     from unittest.mock import AsyncMock
+
+    import httpx
 
     from caress.http import WebClient
 
-    class Session:
-        async def get(self, url, **kwargs):
-            return SimpleNamespace(url=url, status=200, body=b"image", headers={})
-
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=b"image"))
     first, second = WebClient(), WebClient()
-    first._session = AsyncMock(return_value=Session())
-    second._session = AsyncMock(return_value=Session())
     sleep = AsyncMock()
     monkeypatch.setattr("caress.http.asyncio.sleep", sleep)
-    await first.image_bytes(
-        SourceId.JAVDB, "https://images.invalid:8443/one", "https://example.invalid"
-    )
-    await second.image_bytes(
-        SourceId.JAVDB, "https://images.invalid:9443/two", "https://example.invalid"
-    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        first._artwork = second._artwork = client
+        await first.image_bytes(
+            SourceId.JAVDB, "https://images.invalid:8443/one", "https://example.invalid"
+        )
+        await second.image_bytes(
+            SourceId.JAVDB, "https://images.invalid:9443/two", "https://example.invalid"
+        )
     sleep.assert_awaited_once()
     assert 0 < sleep.call_args.args[0] <= 1
+
+
+@pytest.mark.asyncio
+async def test_source_image_stream_closes_at_the_size_limit(monkeypatch):
+    import httpx
+
+    from caress.http import WebClient
+
+    class Body(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            yield b"a" * 65_536
+            yield b"b" * 65_536
+            raise AssertionError("The rest of the response must remain unread")
+
+        async def aclose(self):
+            self.closed = True
+
+    body = Body()
+    monkeypatch.setattr("caress.http.MAX_IMAGE_BYTES", 65_536)
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=body))
+    client = WebClient()
+    async with httpx.AsyncClient(transport=transport) as artwork:
+        client._artwork = artwork
+        with pytest.raises(ValueError, match="图片超过"):
+            await client.image_bytes(
+                SourceId.JAVDB, "https://large.invalid/photo", "https://example.invalid"
+            )
+    assert body.closed
 
 
 @pytest.mark.asyncio
@@ -269,9 +297,8 @@ async def test_identity_mismatch_tries_next_source_and_stops(tmp_path):
         s: Stub(s, "WRONG-999" if s == SourceId.DMM else "ABP-123")
         for s in settings.routes["censored"]
     }
-    observed = []
-    result = await scraper.scrape("ABP-123", on_result=lambda result: observed.append(result.status))
-    assert observed == [Status.IDENTITY_MISMATCH, Status.FOUND]
+    result = await scraper.scrape("ABP-123")
+    assert [entry.status for entry in result.results] == [Status.IDENTITY_MISMATCH, Status.FOUND]
     assert calls == [SourceId.DMM, SourceId.JAVDB]
     assert result.results[0].status == Status.IDENTITY_MISMATCH
     assert result.selected_source == SourceId.JAVDB
@@ -413,15 +440,12 @@ async def test_dmm_constructed_cid_then_exact_official_search_fallback():
 
         async def get(self, source, url, **kwargs):
             calls.append("search")
-            return Page(url, 200, b'<input name="searchstr"><a href="https://video.dmm.co.jp/av/content/?id=300mium00123">wrong namespace</a><a href="https://video.dmm.co.jp/av/content/?id=mium00124">wrong work</a><a href="https://video.dmm.co.jp/av/content/?id=mium00123so">exact</a>')
+            return Page(url, 200, b'<input name="searchstr"><a href="https://video.dmm.co.jp/av/content/?id=300mium00123">wrong namespace</a><a href="https://video.dmm.co.jp/av/content/?id=mium00124">wrong work</a><a href="https://video.dmm.co.jp/av/content/?id=mium00123sp">missing exact candidate</a><a href="https://video.dmm.co.jp/av/content/?id=mium00123so">exact</a>')
 
     source = DMM(Client(), Settings())
     result = await source.fetch(ScrapeRequest(code="MIUM-123"))
     assert result.status == Status.FOUND and result.metadata.code == "MIUM-123"
-    assert calls == ["mium00123", "search", "mium00123so"]
-    calls.clear()
-    result = await source.fetch(ScrapeRequest(code="MIUM-123", external_id="300mium00123"))
-    assert result.status == Status.IDENTITY_MISMATCH and not calls
+    assert calls == ["mium00123", "search", "mium00123sp", "mium00123so"]
 
 
 def test_filename_version_attributes_do_not_classify_the_release():
@@ -597,27 +621,20 @@ def test_identity_is_stricter_than_source_query_format():
 
 
 @pytest.mark.asyncio
-async def test_avsox_restores_explicit_identity_and_checks_detail_and_page():
+async def test_avsox_restores_namespace_and_checks_detail_page():
     from unittest.mock import AsyncMock
 
     from caress.http import Page
     from caress.sources.avsox import AVSOX
 
-    identity = {"movieId": "a", "movieFanHao": "4037-428", "from": "heydouga"}
-    search_identity = dict(identity)
-
+    search_identity = {"movieId": "a", "movieFanHao": "4037-428", "from": "heydouga"}
     calls = []
 
     class Client:
         async def post_json(self, source, url, payload):
             calls.append(url.rsplit("/", 1)[-1])
-            if url.endswith("/search"):
-                assert payload[0]["search"] == "4037-428"
-                data = [search_identity]
-            else:
-                assert payload == ["a", "cn"]
-                data = identity
-            return Page(url, 200, json.dumps({"code": 200, "data": data}).encode())
+            assert payload[0]["search"] == "4037-428"
+            return Page(url, 200, json.dumps({"code": 200, "data": [search_identity]}).encode())
 
     source = AVSOX(Client(), Settings())
     html = '<h1>4037-428 Title</h1><div class="detail-row"><span class="detail-label">识别码</span><span class="detail-value">4037-428</span></div><img alt="4037-428 cover" src="https://image.invalid/a.jpg">'
@@ -627,27 +644,11 @@ async def test_avsox_restores_explicit_identity_and_checks_detail_and_page():
     assert result.status == Status.FOUND and result.metadata.code == request.code
     assert result.metadata.artwork[0].url == "https://image.invalid/a.jpg"
     assert calls == ["search"]
-    for target in [
-        {"external_id": "a"},
-        {"source_url": "https://avsox.click/cn/movies/a"},
-        {"source_url": "https://avsox.click/cn/movies/a?lang=cn"},
-    ]:
-        calls.clear()
-        assert (await source.fetch(ScrapeRequest(code=request.code, **target))).status == Status.FOUND
-        assert calls == ["getMovie"]
-    identity["movieId"] = "wrong"
-    assert (await source.fetch(ScrapeRequest(code=request.code, external_id="a"))).status == Status.IDENTITY_MISMATCH
-    identity["movieId"] = "a"
-    calls.clear()
-    assert (await source.fetch(ScrapeRequest(code=request.code, external_id="b", source_url="https://avsox.click/cn/movies/a"))).status == Status.IDENTITY_MISMATCH
-    assert not calls
     source.document.return_value = Page("https://avsox.click/cn/movies/a", 200, html.replace("4037-428", "HEYDOUGA-4037-428").encode())
     assert (await source.fetch(request)).status == Status.FOUND
-    identity.pop("from")
-    assert (await source.fetch(ScrapeRequest(code=request.code, external_id="a"))).status == Status.IDENTITY_MISMATCH
     search_identity.pop("from")
     assert (await source.fetch(request)).status == Status.NOT_FOUND
-    search_identity["from"] = identity["from"] = "heydouga"
+    search_identity["from"] = "heydouga"
     source.document.return_value = Page("https://avsox.click/cn/movies/a", 200, html.replace("4037-428", "4037-429").encode())
     assert (await source.fetch(request)).status == Status.IDENTITY_MISMATCH
     error = {"code": 403, "message": "source access denied", "data": None}
