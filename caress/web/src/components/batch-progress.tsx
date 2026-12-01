@@ -56,6 +56,7 @@ export function BatchProgress({
   const details = batch.items.filter(
     (i) => i.error || i.warnings?.length || i.note,
   );
+  const failed = batch.items.filter((item) => item.status === "failed").length;
   const cancelled = batch.items.filter((i) => i.status === "cancelled").length;
   const interrupted = batch.status === "interrupted";
   const heading = busy
@@ -64,17 +65,26 @@ export function BatchProgress({
       ? "已取消"
       : interrupted
         ? "已中断"
-        : batch.status === "failed" ||
-            batch.items.some((i) => i.status === "failed")
-          ? "已结束"
+        : batch.status === "failed" || failed > 0
+          ? "处理结束"
           : "已完成";
+  const counts: [number, string][] = busy
+    ? [[failed, "失败"]]
+    : [
+        [batch.items.filter((item) => item.status === "success").length, "成功"],
+        [failed, "失败"],
+        [batch.items.filter((item) => item.status === "skipped").length, "跳过"],
+        [cancelled, interrupted ? "中断" : "取消"],
+      ];
+  const summary = [
+    heading,
+    ...counts.filter(([count]) => count).map(([count, label]) => `${count} ${label}`),
+  ].join(" · ");
   return (
     <section aria-label="当前批次" className="space-y-2 rounded-lg border p-3 text-sm">
       <div className="flex items-start justify-between gap-3">
         <p className="tabular-nums font-medium">
-          {heading}
-          {` · ${batch.items.filter((i) => i.status === "success").length} 成功 · ${batch.items.filter((i) => i.status === "failed").length} 失败 · ${batch.items.filter((i) => i.status === "skipped").length} 跳过`}
-          {cancelled > 0 && ` · ${cancelled} ${interrupted ? "中断" : "取消"}`}
+          {summary}
         </p>
         {busy && (
           <Button size="sm" variant="outline" onClick={cancel} disabled={isStopping || submitting}>
@@ -86,7 +96,7 @@ export function BatchProgress({
         <p className="text-muted-foreground">当前写入完成后停止</p>
       )}
       <p className={submitting ? "text-muted-foreground" : "sr-only"} role="status">
-        {submitting ? "正在提交处理请求…" : isStopping ? "正在停止批次" : busy ? "批次正在处理" : heading}
+        {submitting ? "正在提交…" : isStopping ? "正在停止批次" : busy ? "批次正在处理" : heading}
       </p>
       {busy && (
         <progress

@@ -87,7 +87,7 @@ test("unconfigured library shows only the setup prompt", async ({ page }) => {
   await page.getByRole("navigation").getByRole("link", { name: "作品" }).click();
   await expect(page.getByText("请先连接 Emby 并选择媒体库")).toBeVisible();
   await expect(page.getByText("请先配置 Emby 地址和 API Key")).toHaveCount(0);
-  await expect(page.getByText("没有符合条件的作品")).toHaveCount(0);
+  await expect(page.getByText("未找到匹配作品")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "刷新作品列表" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "开始处理" })).toHaveCount(0);
   await expect(page.getByRole("combobox", { name: "处理方式" })).toHaveCount(0);
@@ -417,7 +417,7 @@ test("settings align with works and configured secrets never submit the mask", a
     .click();
   const key = page.getByLabel("API Key", { exact: true }).first();
   await expect(key).toHaveValue("");
-  await expect(key).toHaveAttribute("placeholder", "已保存，输入新密钥可替换");
+  await expect(key).toHaveAttribute("placeholder", "已保存，可输入新密钥替换");
   await key.focus();
   await expect(key).toHaveValue("");
   const form = await page.locator("form").boundingBox();
@@ -449,13 +449,13 @@ test("start button is stable when mode changes and grid is absent", async ({
   await page.getByRole("row", { name: "查看 ABC-123" }).waitFor();
   await page.getByRole("combobox", { name: "处理方式" }).click();
   await page
-    .getByRole("option", { name: "替换所有的元数据", exact: true })
+    .getByRole("option", { name: "全部替换", exact: true })
     .click();
   await expect(
     page.getByRole("button", { name: "开始处理", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "替换所有的元数据", exact: true }),
+    page.getByRole("button", { name: "全部替换", exact: true }),
   ).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "大图", exact: true }),
@@ -636,16 +636,18 @@ for (const status of [
     }
     if (status !== "unsupported") {
       const mode = page.getByRole("combobox", { name: "处理方式" });
-      await expect(mode).toHaveText("刮削缺少的元数据");
+      await expect(mode).toHaveText("补齐元数据");
       await mode.click();
       await page
-        .getByRole("option", { name: "替换所有的元数据", exact: true })
+        .getByRole("option", { name: "全部替换", exact: true })
         .click();
       if (status === "pending") {
         await primary.click();
-        const dialog = page.getByRole("dialog", { name: "替换所有的元数据？" });
-        await expect(dialog).toContainText("来源没有背景图时清空现有背景图");
-        await expect(dialog).toContainText("部分更改可能已保存到 Emby");
+        const dialog = page.getByRole("dialog", { name: "替换元数据和图片？" });
+        await expect(dialog.locator("[data-slot=dialog-description]")).toHaveText(
+          "将更新所选 1 部作品及其关联分集并写回 Emby，来源未提供的元数据和背景图会清空，写入失败时可能只保存部分更改。",
+        );
+        await expect(dialog.getByRole("list")).toHaveCount(0);
         await expect(dialog.getByRole("button", { name: "替换", exact: true })).toBeVisible();
         await expect(dialog.getByRole("button", { name: "取消", exact: true })).toBeFocused();
         await page.keyboard.press("Escape");
@@ -765,7 +767,7 @@ test("batch selection follows the server's item limit", async ({ page }) => {
 
   await page.goto("/");
   await page.getByRole("checkbox", { name: "选择本页" }).click();
-  await expect(page.getByText("每次最多处理 1 部作品，请减少选择。")).toBeVisible();
+  await expect(page.getByText("最多处理 1 部，请减少选择。")).toBeVisible();
   const submit = page.getByRole("button", { name: "开始处理" });
   await expect(submit).toBeDisabled();
   await page.getByRole("checkbox", { name: "选择 ABC-124", exact: true }).click();
@@ -813,13 +815,13 @@ test("stopping waits for active writes and identifies mixed queued work", async 
   });
   await page.goto("/");
   const progress = page.getByRole("region", { name: "当前批次" });
-  await expect(progress).toContainText("等待：DEF-456 · 替换所有的元数据 · JavDB");
+  await expect(progress).toContainText("等待：DEF-456 · 全部替换 · JavDB");
   await progress.getByRole("button", { name: "取消", exact: true }).click();
   await expect(progress.getByRole("button", { name: "正在停止…" })).toBeDisabled();
   await expect(progress).toContainText("当前写入完成后停止");
   expect(calls).toBe(1);
   release();
-  await expect(progress).toContainText("已取消 · 1 成功 · 0 失败 · 0 跳过 · 1 取消");
+  await expect(progress).toContainText("已取消 · 1 成功 · 1 取消");
   await progress.locator("summary").click();
   await expect(progress).toContainText("已取消 · 未开始写入");
   await expect(progress).not.toContainText("已取消 · 已取消");
@@ -849,7 +851,7 @@ test("completed batch is a compact summary with optional errors", async ({
   );
   await page.goto("/");
   const batch = page.getByRole("region", { name: "当前批次" });
-  await expect(batch).toContainText("已结束 · 1 成功 · 1 失败 · 2 跳过");
+  await expect(batch).toContainText("处理结束 · 1 成功 · 1 失败 · 2 跳过");
   await expect(batch).not.toContainText("部作品有警告");
   await expect(batch.getByText(/^当前：/)).toHaveCount(0);
   await expect(batch.getByText(/^等待：/)).toHaveCount(0);
@@ -1102,7 +1104,7 @@ for (const [status, expected] of [
     if (expected === "force") {
       await page.getByRole("combobox", { name: "处理方式" }).click();
       await page
-        .getByRole("option", { name: "替换所有的元数据", exact: true })
+        .getByRole("option", { name: "全部替换", exact: true })
         .click();
     }
     await page.getByRole("button", { name: "开始处理", exact: true }).click();
@@ -1181,7 +1183,7 @@ test("crop failure allows explicit source acquisition retry", async ({
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("alert")).toHaveText("无法获取原图，请检查 Emby 背景图或数据来源");
   await expect(
-    dialog.getByRole("button", { name: "重新获取封面", exact: true }),
+    dialog.getByRole("button", { name: "获取来源原图", exact: true }),
   ).toBeEnabled();
 });
 
@@ -1291,10 +1293,10 @@ test("source cover replaces crop only on success and failed acquisition remains 
   await page.getByRole('button', { name: '裁剪封面' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('img', { name: '裁剪原图' })).toHaveAttribute('src', /session1/);
-  await dialog.getByRole('button', { name: '重新获取封面' }).click();
+  await dialog.getByRole('button', { name: '获取来源原图' }).click();
   await expect(dialog.getByRole('img', { name: '裁剪原图' })).toHaveAttribute('src', /session2/);
   expect(uploads).toBe(0);
-  await dialog.getByRole('button', { name: '重新获取封面' }).click();
+  await dialog.getByRole('button', { name: '获取来源原图' }).click();
   await expect(dialog.getByRole('alert')).toContainText('来源暂不可用');
   await expect(dialog.getByRole('img', { name: '裁剪原图' })).toHaveAttribute('src', /session2/);
   finished = true;
@@ -1402,7 +1404,7 @@ test("resuming crop clears source errors and retains actual preview failures", a
   await page.goto("/#library/work/1");
   await page.getByRole("button", { name: "裁剪封面", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  const source = dialog.getByRole("button", { name: "重新获取封面" });
+  const source = dialog.getByRole("button", { name: "获取来源原图" });
   const save = dialog.getByRole("button", { name: "保存", exact: true });
   await expect(dialog.getByRole("img", { name: "裁剪原图" })).toBeVisible();
   await source.click();
@@ -1466,6 +1468,9 @@ test("running batch pairs failure status with current error and prioritizes acti
     ],
   } }));
   await page.goto("/");
+  const batch = page.getByRole("region", { name: "当前批次" });
+  await expect(batch.getByText("处理中 · 1/2 · 1 失败", { exact: true })).toBeVisible();
+
   const failed = page.getByRole("row", { name: "查看 ABC-123" }).locator("[data-slot=badge]");
   await expect(failed).toHaveText("失败");
   await expect(failed).toHaveAttribute("title", "本次 Emby 连接中断");

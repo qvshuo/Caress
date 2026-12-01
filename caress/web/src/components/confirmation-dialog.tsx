@@ -35,16 +35,11 @@ export function ConfirmationDialog({
         className="max-h-[85dvh] overflow-y-auto"
       >
         <DialogHeader className="pr-0 text-left">
-          <DialogTitle>替换所有的元数据？</DialogTitle>
+          <DialogTitle>替换元数据和图片？</DialogTitle>
           <DialogDescription>
-            将处理所选 {value?.count ?? 0} 部作品及其关联分集，并写回 Emby。
+            将更新所选 {value?.count ?? 0} 部作品及其关联分集并写回 Emby，来源未提供的元数据和背景图会清空，写入失败时可能只保存部分更改。
           </DialogDescription>
         </DialogHeader>
-        <ul className="list-disc space-y-1 pl-5 text-sm wrap-anywhere">
-          <li>来源缺失的元数据字段将被清空。</li>
-          <li>有新封面或头像时替换原图。来源没有背景图时清空现有背景图。</li>
-          <li>写入失败时，部分更改可能已保存到 Emby。</li>
-        </ul>
         <DialogFooter className="flex-row justify-end">
           <Button ref={cancel} variant="outline" onClick={() => close(false)}>
             取消

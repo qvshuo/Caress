@@ -17,8 +17,8 @@ export const statusFilters = {
   pending: "尚未处理",
 };
 export const actions = {
-  scrape: "刮削缺少的元数据",
-  force: "替换所有的元数据",
+  scrape: "补齐元数据",
+  force: "全部替换",
 };
 export const sourceLabels: Record<Source, string> = {
   dmm: "DMM",

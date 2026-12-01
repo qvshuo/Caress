@@ -13,7 +13,7 @@ export function SecretInput({
       type="password"
       autoComplete="new-password"
       value={value ?? ""}
-      placeholder={configured ? "已保存，输入新密钥可替换" : undefined}
+      placeholder={configured ? "已保存，可输入新密钥替换" : undefined}
       onChange={(event) => onChange(event.target.value)}
     />
   );

@@ -185,7 +185,7 @@ def create_app(settings: Settings | None = None):
     @app.post("/api/batch")
     async def start(body: BatchRequest):
         if body.action == "force" and not body.confirmed:
-            raise ValueError("请确认替换所有的元数据")
+            raise ValueError("请确认替换元数据和图片")
         ids = list(dict.fromkeys(body.ids))
         if any(not i.isalnum() for i in ids):
             raise ValueError("Emby 项目 ID 无效")

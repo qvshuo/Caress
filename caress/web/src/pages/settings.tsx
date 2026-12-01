@@ -321,9 +321,9 @@ export default function Settings({
       <fieldset className="space-y-4" disabled={saving || busy}>
         <legend className="mb-3 text-lg font-semibold">Emby</legend>
         {busy ? (
-          <p role="status" className="text-sm text-muted-foreground">批次处理结束后可更改 Emby 连接和媒体库。</p>
+          <p role="status" className="text-sm text-muted-foreground">批次结束后可修改 Emby 设置。</p>
         ) : !value.configured && (
-          <p className="text-sm text-muted-foreground">连接 Emby 后选择要处理的媒体库，再保存设置。</p>
+          <p className="text-sm text-muted-foreground">连接 Emby，选择媒体库后保存。</p>
         )}
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="服务器地址">

@@ -344,7 +344,7 @@ export default function CropEditor({
               disabled={!canReload}
               onClick={() => void acquire(true)}
             >
-              {reloadingSource ? "正在获取封面…" : "重新获取封面"}
+              {reloadingSource ? "正在获取原图…" : "获取来源原图"}
             </Button>
             <Button
               variant="outline"
@@ -457,11 +457,11 @@ export default function CropEditor({
             className="flex min-h-0 items-center justify-center gap-2 text-sm text-muted-foreground"
           >
             {loadingInitial && <LoaderCircle className="size-4 animate-spin" />}
-            {loadingInitial ? "正在获取封面…" : ""}
+            {loadingInitial ? "正在获取原图…" : ""}
           </div>
         )}
         <div className="flex flex-wrap items-center justify-end gap-3">
-          {busy && <p role="status" className="mr-auto text-sm text-muted-foreground">作品处理完成后可保存封面</p>}
+          {busy && <p role="status" className="mr-auto text-sm text-muted-foreground">处理完成后可保存</p>}
           {alertMessage && (
             <p role="alert" className="mr-auto text-sm text-destructive">
               {alertMessage}

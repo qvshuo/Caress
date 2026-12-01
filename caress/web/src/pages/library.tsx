@@ -296,7 +296,7 @@ export function Library({
         </div>
         {overLimit && (
           <p role="status" className="px-3 pt-2 text-sm text-destructive">
-            每次最多处理 {batchLimit} 部作品，请减少选择。
+            最多处理 {batchLimit} 部，请减少选择。
           </p>
         )}
         <div className="flex flex-wrap items-center gap-2 border-b p-3 sm:gap-3">
@@ -326,7 +326,7 @@ export function Library({
           <Empty>正在读取作品…</Empty>
         ) : !rows.length ? (
           <Empty>
-            <p>{query.trim() || filter ? "没有符合条件的作品" : "媒体库中没有作品"}</p>
+            <p>{query.trim() || filter ? "未找到匹配作品" : "媒体库暂无作品"}</p>
             {query.trim() || filter ? (
               <Button variant="outline" onClick={() => setState((s) => ({ ...s, query: "", filter: "", page: 1 }))}>
                 清除搜索和筛选
