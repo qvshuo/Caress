@@ -527,9 +527,10 @@ async def test_force_without_poster_candidate_keeps_existing_primary(flow, has_p
     assert flow.items["1"]["Overview"] == "source plot"
 
 
-def test_fill_merges_only_filename_tags_into_nonempty_user_tags():
+@pytest.mark.parametrize("suffix, label", [("UC", "无码破解"), ("LTX-C", "AI 破解")])
+def test_fill_merges_only_filename_tags_into_nonempty_user_tags(suffix, label):
     original = complete_item()
-    _, _, media = identify(item(path="/strm/ABC-123-UC-cd2.strm"))
+    _, _, media = identify(item(path=f"/strm/ABC-123-{suffix}-cd2.strm"))
     changes = metadata_update(
         original,
         SourceMetadata(code="ABC-123", title="source", tags=["source tag"]),
@@ -539,7 +540,7 @@ def test_fill_merges_only_filename_tags_into_nonempty_user_tags():
     assert changes["TagItems"] == [
         {"Name": "user tag"},
         {"Name": "中文字幕"},
-        {"Name": "无码破解"},
+        {"Name": label},
     ]
 
 

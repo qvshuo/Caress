@@ -222,6 +222,7 @@ class BatchRunner:
                 row for row in job["items"] if row["status"] != BatchItemStatus.PENDING
             ]
             seen = {row["id"] for row in expanded}
+            identities = {}
             original = {id(row) for row in job["items"]}
             pending = {}
             indexed = 0
@@ -244,9 +245,11 @@ class BatchRunner:
                     expanded.append(row)
                     return
                 try:
-                    code = identify(item)[0]
+                    code, item_identity, _ = identify(item)
                 except ValueError:
                     code = None
+                else:
+                    identities[ident] = item_identity
                 expanded.append(
                     new_batch_item(ident, job["action"], job["source"], code=code)
                 )
@@ -304,9 +307,12 @@ class BatchRunner:
                                 if row["status"] == BatchItemStatus.SKIPPED:
                                     return
                                 item = await client.item(row["id"])
-                                code, identity, media = identify(item)
+                                code, item_identity, media = identify(item)
                                 if code != row["code"]:
                                     raise ValueError("Emby 作品番号已变化，请刷新列表")
+                                if item_identity != identities[row["id"]]:
+                                    raise ValueError("Emby 作品已变化，请刷新列表")
+                                identity = item_identity
                                 old = runtime.record(server, row["id"], identity, code)
                                 replace = job["action"] == "force"
                                 retry = runtime.needs_retry(old)
@@ -357,7 +363,6 @@ class BatchRunner:
                                 except asyncio.CancelledError:
                                     outcome = await write_task
                                 warnings, changed, retry_backdrops = outcome
-                                # A successful run can still leave backdrop work to retry.
                                 if not changed:
                                     if old and old["status"] == ScrapeStatus.SUCCESS:
                                         old = {
@@ -366,7 +371,19 @@ class BatchRunner:
                                             if retry_backdrops
                                             else None,
                                         }
-                                    runtime.restore_record(server, row["id"], old)
+                                    elif (
+                                        old and old["error"] == BACKDROP_RETRY_SENTINEL
+                                        and not retry_backdrops
+                                    ):
+                                        old = None
+                                    if old is None and retry_backdrops:
+                                        runtime.save_record(
+                                            server, row["id"], identity, code,
+                                            ScrapeStatus.FAILED.value,
+                                            error=BACKDROP_RETRY_SENTINEL,
+                                        )
+                                    else:
+                                        runtime.restore_record(server, row["id"], old)
                                     mark_item_skipped(
                                         row,
                                         note="元数据未发生变化",

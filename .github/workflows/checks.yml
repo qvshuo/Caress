@@ -42,6 +42,7 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/caress/caress" "${RUNNER_TEMP}/caress/tests"
           cp -a caress/web "${RUNNER_TEMP}/caress/caress/web"
           cp -a tests/web "${RUNNER_TEMP}/caress/tests/web"
+          ln -s caress/web/node_modules "${RUNNER_TEMP}/caress/node_modules"
       - name: Install, typecheck and build
         working-directory: ${{ runner.temp }}/caress/caress/web
         run: |

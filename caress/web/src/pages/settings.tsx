@@ -195,7 +195,7 @@ export default function Settings({
     return api<LibraryOption[]>(
       "settings/libraries",
       "POST",
-      credentials(settings),
+      { emby: credentials(settings).emby },
       controller.signal,
     )
       .then((rows) => {
@@ -222,7 +222,7 @@ export default function Settings({
     void api<{ valid: boolean; sample: string; error: string }>(
       "settings/test/translation",
       "POST",
-      credentials(value),
+      { translation: credentials(value).translation },
       controller.signal,
     )
       .then((result) => {

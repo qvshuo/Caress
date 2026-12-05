@@ -187,7 +187,11 @@ export function Library({
   const error = load.kind === "error" ? load.error : "";
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const results = new Map(
-    batch?.status === "running" ? batch.items.map((item) => [item.id, item]) : [],
+    batch?.status === "running"
+      ? batch.items
+        .filter((item) => item.status === "success" || item.status === "failed")
+        .map((item) => [item.id, item])
+      : [],
   );
   function select(ids: string[], checked: boolean) {
     setSelected((old) => {
@@ -238,6 +242,7 @@ export function Library({
     [
       w.media.some((m) => m.subtitles) ? "字幕" : "",
       w.media.some((m) => m.uncensored) ? "无码破解" : "",
+      w.media.some((m) => m.ai_uncensored) ? "AI 破解" : "",
       w.media.some((m) => m.part) ? "分集" : "",
     ]
       .filter(Boolean)
@@ -405,7 +410,7 @@ export function Library({
                         {actors}
                       </span>
                     </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
+                    <TableCell className="text-xs whitespace-normal text-muted-foreground">
                       {mediaLabel(w)}
                     </TableCell>
                     <TableCell>

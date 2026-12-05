@@ -364,6 +364,7 @@ export default function Work({
                       {[
                         media.subtitles ? "字幕" : "",
                         media.uncensored ? "无码破解" : "",
+                        media.ai_uncensored ? "AI 破解" : "",
                         media.part ? `第 ${media.part} 集` : "",
                       ]
                         .filter(Boolean)

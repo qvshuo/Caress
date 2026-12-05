@@ -7,7 +7,7 @@ from weakref import WeakValueDictionary
 
 import httpx
 
-from .emby import EmbyClient
+from .emby import EmbyClient, sync_error
 from .http import FetchError
 from .images import crop_poster, crop_source_image
 from .library import identify, project, sort_works
@@ -129,8 +129,12 @@ class Service:
             item = await self.scoped_item(client, ident)
             result = project(item, self.runtime, client.server)
             related, seen = [], {str(item["Id"])}
-            candidates = await client.parts(item)
-            ids = [str(p["Id"]) for p in candidates]
+            errors = []
+            try:
+                ids = [str(p["Id"]) for p in await client.parts(item)]
+            except (httpx.HTTPError, ValueError) as exc:
+                ids = []
+                errors.append("无法读取关联分集：" + sync_error(exc))
             ids += [
                 str(m["ItemId"])
                 for m in item.get("MediaSources", [])
@@ -140,15 +144,18 @@ class Service:
                 if other in seen:
                     continue
                 seen.add(other)
-                if await client.contains(other):
-                    related.append(
-                        project(await client.item(other), self.runtime, client.server)
-                    )
-                else:
-                    result.setdefault("related_errors", []).append(
-                        "无法确认关联作品属于所选媒体库"
-                    )
+                try:
+                    if not await client.contains(other):
+                        errors.append("无法确认关联作品属于所选媒体库")
+                        continue
+                    related_item = await client.item(other)
+                except (httpx.HTTPError, ValueError) as exc:
+                    errors.append("无法读取关联作品：" + sync_error(exc))
+                    continue
+                related.append(project(related_item, self.runtime, client.server))
             result["related"] = related
+            if errors:
+                result["related_errors"] = errors
             return result
 
     def crop_session(self, ident, token):

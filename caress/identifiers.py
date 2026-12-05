@@ -9,12 +9,12 @@ from .models import MediaFile
 EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".m4v", ".ts", ".strm"}
 
 
-SUFFIX = re.compile(r"-(UC|C|U|CD[0-9]+)$", re.IGNORECASE)
+SUFFIX = re.compile(r"-(UC|C|U|LTX|CD[0-9]+)$", re.IGNORECASE)
 
 
 def parse_filename(path: Path) -> tuple[str, MediaFile]:
     code = path.stem
-    subtitles = uncensored = False
+    subtitles = uncensored = ai_uncensored = False
     part = None
     while match := SUFFIX.search(code):
         token = match[1].upper()
@@ -26,6 +26,7 @@ def parse_filename(path: Path) -> tuple[str, MediaFile]:
         else:
             subtitles |= token in {"C", "UC"}
             uncensored |= token in {"U", "UC"}
+            ai_uncensored |= token == "LTX"
         code = code[: match.start()]
     if path.suffix.lower() not in EXTENSIONS:
         raise ValueError("不支持此文件格式")
@@ -35,6 +36,7 @@ def parse_filename(path: Path) -> tuple[str, MediaFile]:
         filename=path.name,
         subtitles=subtitles,
         uncensored=uncensored,
+        ai_uncensored=ai_uncensored,
         part=part,
     )
 

@@ -144,7 +144,7 @@ export function App() {
       const activeRoute = parseRoute(location.hash);
       const detail = activeRoute.kind === "work" ? activeRoute.id : undefined;
       const result = (b: Batch | null) =>
-        b?.items.findLast((item) => item.id === detail)?.status;
+        b?.items.findLast((item) => item.id === detail && item.status !== "pending")?.status;
       const changed =
         value?.id !== previous?.id || value?.status !== previous?.status ||
         (!!detail && result(value) !== result(previous) &&

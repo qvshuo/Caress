@@ -149,4 +149,5 @@ class MediaFile(BaseModel):
     filename: str
     subtitles: bool = False
     uncensored: bool = False
+    ai_uncensored: bool = False
     part: int | None = None

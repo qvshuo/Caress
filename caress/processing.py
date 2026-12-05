@@ -107,9 +107,7 @@ class WorkProcessor:
             if self.portraits.index_error
             else []
         )
-        original = metadata.original_title or metadata.title
-        metadata.original_title = original
-        metadata.title = original
+        metadata.title = metadata.original_title or metadata.title
         if self.settings.translation.enabled:
             await self.translator.verify()
         report = await self.translator.metadata(

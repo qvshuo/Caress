@@ -40,6 +40,7 @@ export interface Work {
     filename: string;
     subtitles: boolean;
     uncensored: boolean;
+    ai_uncensored: boolean;
     part: number | null;
   }[];
   status:

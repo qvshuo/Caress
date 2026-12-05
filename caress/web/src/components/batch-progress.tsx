@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { actions, sourceLabels } from "@/lib/labels";
 import type { Batch, BatchItem, WorkNeighbor } from "@/lib/types";
@@ -30,6 +31,7 @@ export function BatchProgress({
   offline: boolean;
 }) {
   const busy = batch.status === "running";
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const isStopping = stopping || Boolean(busy && batch.cancelling);
   const done = batch.items.filter(
     (i) => !["pending", "running"].includes(i.status),
@@ -123,7 +125,7 @@ export function BatchProgress({
         </p>
       )}
       {(batch.error || details.length > 0) && (
-        <details>
+        <details onToggle={(event) => setDetailsOpen(event.currentTarget.open)}>
           <summary className="w-fit cursor-pointer text-muted-foreground">
             详情
           </summary>
@@ -133,7 +135,7 @@ export function BatchProgress({
             </p>
           )}
           <ul className="mt-2 max-h-[min(24rem,55dvh)] space-y-2 overflow-auto wrap-anywhere">
-            {details.map((item, index) => {
+            {(detailsOpen || !busy) && details.map((item, index) => {
               const error = itemErrorText(item);
 
               return (

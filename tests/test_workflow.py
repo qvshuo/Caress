@@ -32,22 +32,26 @@ def item(ident="1", path="/strm/ABC-123.strm", **extra):
 
 
 @pytest.mark.parametrize(
-    "stem,code,sub,unc,part",
+    "stem,code,sub,unc,ai_unc,part",
     [
-        ("ABC-123-C", "ABC-123", True, False, None),
-        ("ABC-123-u", "ABC-123", False, True, None),
-        ("ABC-123-Uc-cD2", "ABC-123", True, True, 2),
-        ("ABC-123-cd1", "ABC-123", False, False, 1),
-        ("123456_123", "123456_123", False, False, None),
-        ("FC2PPV-123456", "FC2PPV-123456", False, False, None),
+        ("ABC-123-C", "ABC-123", True, False, False, None),
+        ("ABC-123-u", "ABC-123", False, True, False, None),
+        ("ABC-123-Uc-cD2", "ABC-123", True, True, False, 2),
+        ("ABC-123-LTX", "ABC-123", False, False, True, None),
+        ("ABC-123-ltx-C", "ABC-123", True, False, True, None),
+        ("ABC-123-LTX-C-cd2", "ABC-123", True, False, True, 2),
+        ("ABC-123-cd1", "ABC-123", False, False, False, 1),
+        ("123456_123", "123456_123", False, False, False, None),
+        ("FC2PPV-123456", "FC2PPV-123456", False, False, False, None),
     ],
 )
-def test_filename_suffixes_and_strm(stem, code, sub, unc, part):
+def test_filename_suffixes_and_strm(stem, code, sub, unc, ai_unc, part):
     actual, media = parse_filename(Path("/not-a-code") / (stem + ".strm"))
-    assert (actual, media.subtitles, media.uncensored, media.part) == (
+    assert (actual, media.subtitles, media.uncensored, media.ai_uncensored, media.part) == (
         code,
         sub,
         unc,
+        ai_unc,
         part,
     )
 
@@ -1773,26 +1777,28 @@ async def test_crop_accepts_normal_sixty_second_source_pacing(crop_service, monk
 
 
 @pytest.mark.asyncio
-async def test_preparation_uses_source_title_as_original_before_translating(preparing):
+@pytest.mark.parametrize("original", [None, "original title"])
+async def test_preparation_preserves_source_original_title(preparing, original):
     from caress.emby import metadata_update
 
     processor, _ = preparing
     source = processor.scraper.scrape.return_value.metadata
     source.artwork = []
     source.title = "source title"
-    source.original_title = None
+    source.original_title = original
 
     async def translate(metadata, **kwargs):
-        assert metadata.title == metadata.original_title == "source title"
+        assert metadata.title == (original or "source title")
+        assert metadata.original_title == original
         metadata.title = "translated title"
         return SimpleNamespace(errors=[])
 
     processor.translator.metadata.side_effect = translate
     result = await processor.prepare("ABC-123")
     changes = metadata_update({}, result.metadata, [], replace=True)
-    assert changes["OriginalTitle"] == "source title"
+    assert changes["OriginalTitle"] == (original or "")
     assert changes["Name"] == "translated title"
-    assert source.title == "source title" and source.original_title is None
+    assert source.title == "source title" and source.original_title == original
 
 
 @pytest.mark.asyncio

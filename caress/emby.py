@@ -12,7 +12,7 @@ import httpx
 from PIL import Image
 
 from .identifiers import parse_filename
-from .images import MAX_IMAGE_BYTES, digest_pixels, validate_image
+from .images import MAX_IMAGE_BYTES, InvalidImageError, digest_pixels, validate_image
 
 FIELDS = "Path,DateCreated,MediaSources,Overview,People,Studios,Genres,Tags,ProviderIds,OriginalTitle"
 
@@ -90,9 +90,14 @@ def has_content(key, value):
 
 
 def filename_tags(media):
-    return (["中文字幕"] if any(m.subtitles for m in media) else []) + (
-        ["无码破解"] if any(m.uncensored for m in media) else []
-    )
+    tags = []
+    if any(m.subtitles for m in media):
+        tags.append("中文字幕")
+    if any(m.uncensored for m in media):
+        tags.append("无码破解")
+    if any(m.ai_uncensored for m in media):
+        tags.append("AI 破解")
+    return tags
 
 
 def missing_title(item, media):
@@ -470,15 +475,19 @@ class EmbyClient:
             for row in await self.image_info(ident)
             if row["ImageType"] == "Backdrop"
         ]
-        if unique:
-            current = {
-                (await self.image(
-                    ident, "Backdrop", row.get("ImageIndex", 0), digest=True
-                )).digest
-                for row in previous
-            }
-            if len(previous) == len(unique) and current == set(unique):
-                return False
+        if unique and len(previous) == len(unique):
+            try:
+                current = {
+                    (await self.image(
+                        ident, "Backdrop", row.get("ImageIndex", 0), digest=True
+                    )).digest
+                    for row in previous
+                }
+            except InvalidImageError:
+                pass
+            else:
+                if current == set(unique):
+                    return False
         changed = False
         try:
             # Keep every old image until all new uploads have passed readback.

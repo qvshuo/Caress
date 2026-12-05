@@ -1549,8 +1549,14 @@ test("version column only shows filename attributes regardless of media source c
     { part: 1 },
     { subtitles: true, part: 1 },
     { subtitles: true, uncensored: true, part: 1 },
+    { ai_uncensored: true },
+    { subtitles: true, ai_uncensored: true },
+    { subtitles: true, uncensored: true, ai_uncensored: true, part: 1 },
   ];
-  const labels = ["", "字幕", "无码破解", "字幕 · 无码破解", "分集", "字幕 · 分集", "字幕 · 无码破解 · 分集"];
+  const labels = [
+    "", "字幕", "无码破解", "字幕 · 无码破解", "分集", "字幕 · 分集", "字幕 · 无码破解 · 分集",
+    "AI 破解", "字幕 · AI 破解", "字幕 · 无码破解 · AI 破解 · 分集",
+  ];
   await page.route("**/api/works?**", (route) => route.fulfill({ json: {
     items: versions.map((attributes, index) => ({
       ...work, id: String(index + 1), code: `ABC-${index + 1}`,
@@ -1563,8 +1569,15 @@ test("version column only shows filename attributes regardless of media source c
   }
   await expect(page.getByText(/\d+ 个版本/)).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 844 });
-  const version = page.getByRole("row", { name: "查看 ABC-7", exact: true }).getByRole("cell").nth(4);
+  const version = page.getByRole("row", { name: "查看 ABC-10", exact: true }).getByRole("cell").nth(4);
   expect(await version.evaluate(cell => cell.scrollWidth <= cell.clientWidth)).toBe(true);
+
+  await page.route("**/api/works/1", route => route.fulfill({ json: {
+    ...work,
+    media: [{ path: "/strm/ABC-123-LTX-C.strm", filename: "ABC-123-LTX-C.strm", ...versions[8] }],
+  } }));
+  await page.goto("/#library/work/1");
+  await expect(page.getByRole("list", { name: "媒体文件" }).getByText("字幕 · AI 破解", { exact: true })).toBeVisible();
 });
 
 test("cancelling batch from server disables actions across reload", async ({ page }) => {

@@ -128,7 +128,9 @@ def create_app(settings: Settings | None = None):
 
     @app.post("/api/settings/libraries")
     async def read_libraries(body: dict):
-        value = updated_settings(service.settings, body)
+        value = updated_settings(
+            service.settings, {"emby": body["emby"]} if "emby" in body else {}
+        )
         client = EmbyClient(value.emby)
         try:
             await client.test()
@@ -146,7 +148,9 @@ def create_app(settings: Settings | None = None):
 
     @app.post("/api/settings/test/translation")
     async def test_translation(body: dict):
-        value = updated_settings(service.settings, body)
+        value = updated_settings(
+            service.settings, {"translation": body["translation"]} if "translation" in body else {}
+        )
         translator = Translator(value.translation)
         try:
             valid = await translator.verify()

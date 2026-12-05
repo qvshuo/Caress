@@ -13,6 +13,11 @@ from .models import SourceId
 
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
 
+
+class InvalidImageError(ValueError):
+    pass
+
+
 def validate_resources() -> None:
     import cv2
 
@@ -88,7 +93,7 @@ def validate_image(
         SyntaxError,
         Image.DecompressionBombError,
     ) as exc:
-        raise ValueError("图片损坏或格式不支持") from exc
+        raise InvalidImageError("图片损坏或格式不支持") from exc
 
 
 def image_plan(items):

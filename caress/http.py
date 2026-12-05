@@ -261,6 +261,21 @@ class WebClient:
         )
         self._save_cooldown(source, row)
 
+    def _rate_limit_error(self, key: str, page: Page, retry_after: str) -> FetchError:
+        try:
+            seconds = (
+                float(retry_after)
+                if retry_after.isdigit()
+                else parsedate_to_datetime(retry_after).timestamp() - time.time()
+            )
+        except ValueError, TypeError, OverflowError:
+            seconds = 900
+        self.cool_down(key, max(1, min(seconds, 86400)), "rate_limited")
+        issue = response_issue(page)
+        return FetchError(
+            Status.RATE_LIMITED, issue[1] if issue else "来源请求过于频繁，已暂停", page
+        )
+
     def record_outcome(self, source, status):
         if status in (Status.IP_BLOCKED, Status.REGION_BLOCKED, Status.BLOCKED):
             self.cool_down(source, 900, str(status))
@@ -547,6 +562,10 @@ class WebClient:
                 report_progress(
                     "response", source=source, message=f"HTTP {page.status}"
                 )
+                if page.status == 429:
+                    raise self._rate_limit_error(
+                        cooldown_key, page, response.headers.get("retry-after", "")
+                    )
                 if is_cloudflare(page):
                     if method == "GET":
                         return await self._render(
@@ -557,22 +576,6 @@ class WebClient:
                         "请求被 Cloudflare 验证拦截",
                         page,
                     )
-                if page.status == 429:
-                    retry_after = response.headers.get("retry-after", "")
-                    try:
-                        seconds = (
-                            float(retry_after)
-                            if retry_after.isdigit()
-                            else parsedate_to_datetime(retry_after).timestamp()
-                            - time.time()
-                        )
-                    except ValueError, TypeError, OverflowError:
-                        seconds = 900
-                    self.cool_down(
-                        cooldown_key, max(1, min(seconds, 86400)), "rate_limited"
-                    )
-                    issue = response_issue(page)
-                    raise FetchError(Status.RATE_LIMITED, issue[1] if issue else "来源请求过于频繁，已暂停", page)
                 if page.status >= 500:
                     if attempt < NETWORK_RETRIES:
                         retry_after = response.headers.get("retry-after", "")
@@ -656,6 +659,20 @@ class WebClient:
                 solution["response"].encode(),
                 "flaresolverr",
             )
+            if page.status == 429:
+                headers = solution.get("headers")
+                headers = headers if isinstance(headers, dict) else {}
+                retry_after = next(
+                    (
+                        str(value)
+                        for name, value in headers.items()
+                        if name.lower() == "retry-after"
+                    ),
+                    "",
+                )
+                raise self._rate_limit_error(
+                    self.cooldown_key(source, url), page, retry_after
+                )
             if is_cloudflare(page):
                 raise FetchError(
                     Status.BLOCKED, "FlareSolverr 未通过 Cloudflare 验证", page
