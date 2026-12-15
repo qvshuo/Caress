@@ -166,12 +166,13 @@ def create_app(settings: Settings | None = None):
     async def works(
         q: str = "",
         status: str = "",
+        version: str = "",
         offset: int = Query(0, ge=0),
         limit: int = Query(100, ge=1, le=10000),
         refresh: bool = True,
     ):
         rows = await service.works(refresh=refresh)
-        rows = filter_works(rows, q, status, presorted=True)
+        rows = filter_works(rows, q, status, version, presorted=True)
         return {
             "items": rows[offset : offset + limit],
             "total": len(rows),

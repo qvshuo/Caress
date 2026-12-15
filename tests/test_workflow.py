@@ -2009,3 +2009,66 @@ async def test_translator_verify_does_not_expose_false_during_inflight_check():
         assert translator.available is True and translator.validation_error == ""
     finally:
         await translator.close()
+
+
+@pytest.mark.asyncio
+async def test_works_version_filter_combines_with_query_status_and_order(
+    tmp_path, store, monkeypatch
+):
+    from caress.library import filter_works
+
+    rows = [
+        project(
+            item("1", path="/strm/ABC-100-C.strm", Name="Alpha"),
+            store,
+            "s",
+        ),
+        project(
+            item("2", path="/strm/ABC-200-U.strm", Name="Beta"),
+            store,
+            "s",
+        ),
+        project(
+            item("3", path="/strm/ABC-300-LTX-C-cd2.strm", Name="Gamma"),
+            store,
+            "s",
+        ),
+        project(
+            item("4", path="/strm/DEF-400.strm", Name="Delta"),
+            store,
+            "s",
+        ),
+    ]
+    assert [r["id"] for r in filter_works(rows, version="subtitles")] == ["1", "3"]
+    assert [r["id"] for r in filter_works(rows, version="uncensored")] == ["2"]
+    assert [r["id"] for r in filter_works(rows, version="ai_uncensored")] == ["3"]
+    assert [r["id"] for r in filter_works(rows, version="part")] == ["3"]
+    assert filter_works(rows, version="unknown") == []
+    assert [
+        r["id"]
+        for r in filter_works(rows, query="abc", status="pending", version="subtitles")
+    ] == ["1", "3"]
+
+    app = create_app(
+        Settings(
+            database=tmp_path / "api.sqlite3",
+            emby=EmbySettings(url="http://emby", api_key="key", library_ids=["lib"]),
+        )
+    )
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://caress"
+        ) as client,
+    ):
+        rows[2]["status"] = "success"
+        monkeypatch.setattr(app.state.service, "works", AsyncMock(return_value=rows))
+        response = await client.get(
+            "/api/works",
+            params={"q": "abc", "status": "success", "version": "ai_uncensored"},
+        )
+        assert response.status_code == 200
+        payload = response.json()
+        assert [r["id"] for r in payload["items"]] == ["3"]
+        assert payload["total"] == 1
+        assert payload["order"] == [{"id": "3", "label": "ABC-300", "position": 0}]

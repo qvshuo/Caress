@@ -91,6 +91,8 @@ test("unconfigured library shows only the setup prompt", async ({ page }) => {
   await expect(page.getByRole("button", { name: "刷新作品列表" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "开始处理" })).toHaveCount(0);
   await expect(page.getByRole("combobox", { name: "处理方式" })).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "筛选版本" })).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "筛选状态" })).toHaveCount(0);
   await expect(page.getByRole("textbox", { name: "搜索番号或标题" })).toHaveCount(0);
   await expect(page.getByRole("table")).toHaveCount(0);
   expect(workRequests).toBe(0);
@@ -1654,4 +1656,93 @@ test("detail background refresh failure preserves loaded work while showing relo
   await expect(page.getByRole("alert")).toContainText("后台刷新失败");
   await expect(page.getByRole("button", { name: "重新加载", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: work.title, exact: true })).toBeVisible();
+});
+
+test("version filter sits left of status filter, combines queries, persists and resets", async ({
+  page,
+}) => {
+  const requests: URL[] = [];
+  const items = [
+    {
+      ...work,
+      id: "1",
+      code: "ABC-001",
+      title: "字幕作品",
+      status: "pending",
+      media: [{ ...work.media[0], subtitles: true, uncensored: false, ai_uncensored: false, part: null as number | null }],
+    },
+    {
+      ...work,
+      id: "2",
+      code: "ABC-002",
+      title: "AI 破解作品",
+      status: "success",
+      media: [{ ...work.media[0], subtitles: true, uncensored: false, ai_uncensored: true, part: 1 }],
+    },
+  ];
+  await page.route("**/api/works?**", (route) => {
+    const url = new URL(route.request().url());
+    requests.push(url);
+    const version = url.searchParams.get("version") || "";
+    const status = url.searchParams.get("status") || "";
+    const filtered = items.filter(
+      (item) =>
+        (!status || item.status === status) &&
+        (!version ||
+          (version === "subtitles" && item.media.some((m) => m.subtitles)) ||
+          (version === "uncensored" && item.media.some((m) => m.uncensored)) ||
+          (version === "ai_uncensored" && item.media.some((m) => m.ai_uncensored)) ||
+          (version === "part" && item.media.some((m) => m.part))),
+    );
+    return route.fulfill({ json: { items: filtered, total: filtered.length, order: [] } });
+  });
+  await page.route("**/api/works/2", (route) => route.fulfill({ json: items[1] }));
+  await page.goto("/");
+  await page.getByRole("table").waitFor();
+
+  const versionSelect = page.getByRole("combobox", { name: "筛选版本" });
+  const statusSelect = page.getByRole("combobox", { name: "筛选状态" });
+  const searchBox = page.getByPlaceholder("搜索番号或标题", { exact: true });
+  const versionBox = await versionSelect.boundingBox();
+  const statusBox = await statusSelect.boundingBox();
+  const searchBoxRect = await searchBox.boundingBox();
+  expect(versionBox!.x + versionBox!.width).toBeLessThanOrEqual(statusBox!.x);
+  expect(Math.abs(versionBox!.y - statusBox!.y)).toBeLessThan(1);
+  expect(Math.abs(versionBox!.height - statusBox!.height)).toBeLessThan(1);
+  expect(Math.abs(versionBox!.height - searchBoxRect!.height)).toBeLessThan(1);
+
+  await versionSelect.click();
+  await expect(page.getByRole("option", { name: "全部版本", exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: "字幕", exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: "无码破解", exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: "AI 破解", exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: "分集", exact: true })).toBeVisible();
+  await page.getByRole("option", { name: "AI 破解", exact: true }).click();
+  await expect.poll(() => requests.at(-1)?.searchParams.get("version")).toBe("ai_uncensored");
+  expect(requests.at(-1)?.searchParams.get("offset")).toBe("0");
+  await expect(page.getByRole("row", { name: "查看 ABC-002" })).toBeVisible();
+  await expect(page.getByRole("row", { name: "查看 ABC-001" })).toHaveCount(0);
+
+  await statusSelect.click();
+  await page.getByRole("option", { name: "处理完成", exact: true }).click();
+  await expect.poll(() => requests.at(-1)?.searchParams.get("status")).toBe("success");
+  expect(requests.at(-1)?.searchParams.get("version")).toBe("ai_uncensored");
+
+  await page.getByRole("row", { name: "查看 ABC-002" }).click();
+  await page.getByRole("link", { name: "返回", exact: true }).click();
+  await expect(versionSelect).toHaveText("AI 破解");
+  await expect(statusSelect).toHaveText("处理完成");
+
+  await versionSelect.click();
+  await page.getByRole("option", { name: "无码破解", exact: true }).click();
+  await expect(page.getByText("未找到匹配作品")).toBeVisible();
+  await page.getByRole("button", { name: "清除搜索和筛选" }).click();
+  await expect(versionSelect).toHaveText("全部版本");
+  await expect(statusSelect).toHaveText("全部作品");
+  await expect(page.getByRole("row", { name: "查看 ABC-001" })).toBeVisible();
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+  ).toBe(true);
 });

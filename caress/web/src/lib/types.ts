@@ -66,6 +66,7 @@ export interface WorkNeighbor {
 export interface LibraryPreferences {
   query: string;
   filter: string;
+  version: string;
   page: number;
   pageSize: number;
 }

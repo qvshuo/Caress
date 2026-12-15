@@ -100,6 +100,23 @@ def filename_tags(media):
     return tags
 
 
+def filename_title_labels(media):
+    labels = []
+    if any(m.subtitles for m in media):
+        labels.append("字幕")
+    if any(m.uncensored for m in media):
+        labels.append("无码破解")
+    if any(m.ai_uncensored for m in media):
+        labels.append("AI 破解")
+    return labels
+
+
+def format_title(title, media):
+    base = title.strip()
+    labels = filename_title_labels(media)
+    return f"{base} {'・'.join(labels)}" if base and labels else title
+
+
 def missing_title(item, media):
     name = item.get("Name")
     if not has_content("Name", name):
@@ -160,7 +177,7 @@ def metadata_update(original, metadata, media, *, replace):
             changes[key] = value
 
     if has_content("Name", metadata.title) and (replace or missing_title(original, media)):
-        changes["Name"] = metadata.title
+        changes["Name"] = format_title(metadata.title, media)
     for key, value in [
         ("OriginalTitle", metadata.original_title),
         ("Overview", metadata.plot),

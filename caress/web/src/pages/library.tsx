@@ -35,7 +35,7 @@ import type {
   LibraryPreferences,
   WorkNeighbor,
 } from "@/lib/types";
-import { statusFilters, actions } from "@/lib/labels";
+import { statusFilters, versionFilters, actions } from "@/lib/labels";
 import { RefreshButton } from "@/components/refresh-button";
 import { Status } from "@/components/status";
 
@@ -98,7 +98,7 @@ export function Library({
   refresh: () => void;
   submitting: boolean;
 }) {
-  const { query, filter, page, pageSize } = state;
+  const { query, filter, version, page, pageSize } = state;
   const [load, dispatchLoad] = useReducer(
     libraryLoadReducer,
     configured ? { kind: "loading", rows: [], total: 0 } : { kind: "unconfigured" },
@@ -110,7 +110,7 @@ export function Library({
   useEffect(() => {
     setSelected(new Set());
     selectionAnchor.current = null;
-  }, [configured, query, filter, page, pageSize]);
+  }, [configured, query, filter, version, page, pageSize]);
   useEffect(() => {
     const controller = new AbortController();
     if (!configured) {
@@ -124,7 +124,7 @@ export function Library({
       () => {
         const refresh = requestedRevision.current !== revision;
         void api<{ items: Work[]; total: number; order: WorkNeighbor[] }>(
-          `works?${new URLSearchParams({ q: query, status: filter, offset: String((page - 1) * pageSize), limit: String(pageSize), refresh: String(refresh) })}`,
+          `works?${new URLSearchParams({ q: query, status: filter, version, offset: String((page - 1) * pageSize), limit: String(pageSize), refresh: String(refresh) })}`,
           "GET",
           undefined,
           controller.signal,
@@ -158,7 +158,7 @@ export function Library({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [configured, query, filter, page, pageSize, revision, setState, setOrder]);
+  }, [configured, query, filter, version, page, pageSize, revision, setState, setOrder]);
   const table = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const target = returnTo.current;
@@ -309,7 +309,15 @@ export function Library({
             value={query}
             onChange={(query) => setState((s) => ({ ...s, query, page: 1 }))}
           />
-          <div className="ml-auto flex items-center gap-3">
+          <div className="ml-auto flex flex-wrap items-center gap-2 sm:gap-3">
+            <Select
+              label="筛选版本"
+              value={version}
+              onChange={(version) =>
+                setState((s) => ({ ...s, version, page: 1 }))
+              }
+              options={versionFilters}
+            />
             <Select
               label="筛选状态"
               value={filter}
@@ -331,9 +339,9 @@ export function Library({
           <Empty>正在读取作品…</Empty>
         ) : !rows.length ? (
           <Empty>
-            <p>{query.trim() || filter ? "未找到匹配作品" : "媒体库暂无作品"}</p>
-            {query.trim() || filter ? (
-              <Button variant="outline" onClick={() => setState((s) => ({ ...s, query: "", filter: "", page: 1 }))}>
+            <p>{query.trim() || filter || version ? "未找到匹配作品" : "媒体库暂无作品"}</p>
+            {query.trim() || filter || version ? (
+              <Button variant="outline" onClick={() => setState((s) => ({ ...s, query: "", filter: "", version: "", page: 1 }))}>
                 清除搜索和筛选
               </Button>
             ) : (

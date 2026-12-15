@@ -16,6 +16,13 @@ export const statusFilters = {
   success: "处理完成",
   pending: "尚未处理",
 };
+export const versionFilters = {
+  "": "全部版本",
+  subtitles: "字幕",
+  uncensored: "无码破解",
+  ai_uncensored: "AI 破解",
+  part: "分集",
+};
 export const actions = {
   scrape: "补齐元数据",
   force: "全部替换",

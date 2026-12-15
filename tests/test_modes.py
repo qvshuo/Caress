@@ -5,6 +5,7 @@ import json
 from copy import deepcopy
 from datetime import date
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -235,18 +236,21 @@ async def test_final_dto_fill_or_replace_protects_user_data(flow, replace):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name,path", [
-    ("ABC-123", "/strm/ABC-123.strm"),
-    ("ABC-123", "/strm/ABC-123-UC.strm"),
-    ("ABC-123-cd1", "/strm/ABC-123-cd1.strm"),
-])
-async def test_scrape_replaces_filename_placeholder_even_after_success(flow, name, path):
+@pytest.mark.parametrize(
+    "name,path,expected",
+    [
+        ("ABC-123", "/strm/ABC-123.strm", "source title"),
+        ("ABC-123", "/strm/ABC-123-UC.strm", "source title 字幕・无码破解"),
+        ("ABC-123-cd1", "/strm/ABC-123-cd1.strm", "source title"),
+    ],
+)
+async def test_scrape_replaces_filename_placeholder_even_after_success(flow, name, path, expected):
     flow.items["1"].update(Name=name, Path=path, LockData=False, LockedFields=[])
     code, identity, _ = identify(flow.items["1"])
     flow.service.runtime.save_record("s", "1", identity, code, "success")
     rows = await flow.run()
     assert rows[0]["status"] == "success"
-    assert flow.items["1"]["Name"] == "source title"
+    assert flow.items["1"]["Name"] == expected
     assert flow.items["1"]["OriginalTitle"] == "original"
     assert flow.items["1"]["ProviderIds"]["tmdb"] == "user"
 
@@ -925,3 +929,125 @@ async def test_optional_image_failure_preserves_record_only_when_no_write_is_pos
         assert (await flow.run("force"))[0]["status"] == "success"
         if kind == "Backdrop":
             assert flow.images["1"]["Backdrop"] == [image_bytes("yellow")]
+
+
+@pytest.mark.parametrize(
+    "paths,expected_suffix",
+    [
+        (["/strm/ABC-123.strm"], ""),
+        (["/strm/ABC-123-cd2.strm"], ""),
+        (["/strm/ABC-123-C.strm"], " 字幕"),
+        (["/strm/ABC-123-U.strm"], " 无码破解"),
+        (["/strm/ABC-123-LTX.strm"], " AI 破解"),
+        (["/strm/ABC-123-LTX-C-cd1.strm"], " 字幕・AI 破解"),
+        (["/strm/ABC-123-UC.strm"], " 字幕・无码破解"),
+        (
+            ["/strm/ABC-123-UC.strm", "/strm/ABC-123-LTX.strm"],
+            " 字幕・无码破解・AI 破解",
+        ),
+    ],
+)
+def test_metadata_update_appends_version_labels_to_title_only(paths, expected_suffix):
+    _, _, media = identify(
+        item(
+            path=paths[0],
+            MediaSources=[{"Path": p, "Protocol": "File", "ItemId": "1"} for p in paths[1:]],
+        )
+    )
+    changes = metadata_update(
+        complete_item(),
+        SourceMetadata(
+            code="ABC-123",
+            title="ABC-123 演员 标题",
+            original_title="ABC-123 演员 原标题",
+        ),
+        media,
+        replace=True,
+    )
+    assert changes["Name"] == "ABC-123 演员 标题" + expected_suffix
+    assert changes["OriginalTitle"] == "ABC-123 演员 原标题"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["disabled", "translated", "failed"])
+async def test_title_version_suffix_applies_regardless_of_translation(
+    tmp_path, monkeypatch, mode
+):
+    from caress.models import Category, SourceId, Status
+
+    settings = Settings(
+        database=tmp_path / "db",
+        translation=(
+            {}
+            if mode == "disabled"
+            else {"model": "model", "api_key": "secret"}
+        ),
+    )
+    processor = WorkProcessor(settings, None, tmp_path)
+    source = SourceMetadata(
+        code="ABC-123",
+        title="ABC-123 Original Actor Original Title",
+        original_title="ABC-123 Original Actor Original Title",
+        actors=[Actor(name="Original Actor")],
+    )
+    processor.scraper.scrape = AsyncMock(
+        return_value=SimpleNamespace(
+            status=Status.FOUND,
+            metadata=source,
+            selected_source=SourceId.DMM,
+            warnings=[],
+            classification=Category.CENSORED,
+            results=[SimpleNamespace(source=SourceId.DMM, backdrop_errors=[])],
+        )
+    )
+    processor.portraits.resolve = AsyncMock(return_value=None)
+    if mode == "translated":
+        processor.translator.text = AsyncMock(return_value="中文标题")
+    elif mode == "failed":
+        processor.translator.text = AsyncMock(side_effect=ValueError("offline"))
+    try:
+        prepared = await processor.prepare("ABC-123")
+        expected_base = (
+            "ABC-123 Original Actor 中文标题"
+            if mode == "translated"
+            else "ABC-123 Original Actor Original Title"
+        )
+        assert prepared.metadata.title == expected_base
+        written = {}
+        plain = item("1", path="/strm/ABC-123.strm", Name="ABC-123")
+        ltx_c = item("2", path="/strm/ABC-123-LTX-C.strm", Name="ABC-123-LTX-C")
+        items = {"1": plain, "2": ltx_c}
+
+        async def handler(request):
+            if request.url.path.endswith("/Users"):
+                return httpx.Response(
+                    200, json=[{"Id": "u", "Policy": {"IsAdministrator": True}}]
+                )
+            ident = request.url.path.rsplit("/", 1)[-1]
+            if request.method == "POST":
+                written[ident] = json.loads(request.content)
+                items[ident] = written[ident]
+                return httpx.Response(204)
+            return httpx.Response(200, json=items[ident])
+
+        client = EmbyClient(
+            settings.emby.model_copy(update={"url": "http://emby"}),
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            for ident in ("1", "2"):
+                _, _, media = identify(items[ident])
+                await client.write_metadata(
+                    ident, prepared.metadata, media, items[ident], replace=True
+                )
+            assert written["1"]["Name"] == expected_base
+            assert written["2"]["Name"] == f"{expected_base} 字幕・AI 破解"
+            _, changed = await client.write_metadata(
+                "2", prepared.metadata, identify(items["2"])[2], items["2"], replace=True
+            )
+            assert not changed
+        finally:
+            await client.close()
+    finally:
+        await processor.finish()
+        await processor.__aexit__(None, None, None)

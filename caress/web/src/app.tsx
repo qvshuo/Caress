@@ -101,6 +101,7 @@ export function App() {
   const [list, setList] = useListState<LibraryPreferences>("works", () => ({
     query: "",
     filter: "",
+    version: "",
     page: 1,
     pageSize: 100,
   }));

@@ -133,11 +133,26 @@ def project(item, runtime, server, *, records=None):
     }
 
 
-def filter_works(rows, query="", status="", *, presorted=False):
+def matches_version(row, version):
+    if not version:
+        return True
+    media = row.get("media") or ()
+    if version == "subtitles":
+        return any(m.get("subtitles") for m in media)
+    if version == "uncensored":
+        return any(m.get("uncensored") for m in media)
+    if version == "ai_uncensored":
+        return any(m.get("ai_uncensored") for m in media)
+    if version == "part":
+        return any(m.get("part") for m in media)
+    return False
+
+
+def filter_works(rows, query="", status="", version="", *, presorted=False):
     if not presorted:
         rows = sort_works(rows)
     needle = query.casefold().strip()
-    if not needle and not status:
+    if not needle and not status and not version:
         return rows
     accepted = {
         WorkStatus.PENDING.value: (
@@ -158,6 +173,7 @@ def filter_works(rows, query="", status="", *, presorted=False):
             or needle in row["title"].casefold()
         )
         and (not status or row["status"] in accepted)
+        and matches_version(row, version)
     ]
 
 
